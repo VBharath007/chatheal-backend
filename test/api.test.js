@@ -1,0 +1,225 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const temp = mkdtempSync(join(tmpdir(), "chatheal-test-"));
+process.env.DATABASE_PATH = join(temp, "test.sqlite");
+const { app } = await import("../src/app.js");
+const { service } = await import("../src/services/portal.service.js");
+const { repo } = await import("../src/repositories/portal.repository.js");
+const { hashPassword } = await import("../src/shared/password.js");
+let server, base, clientCookie, coachCookie, otherCookie, slotId, bookingId;
+async function req(path, method = "GET", body, cookie) {
+  const r = await fetch(base + path, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      ...(cookie ? { cookie } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return {
+    status: r.status,
+    body: await r.json(),
+    cookie: r.headers.get("set-cookie")?.split(";")[0],
+  };
+}
+before(async () => {
+  repo.run(
+    "INSERT INTO users(id,name,email,password,role) VALUES (?,?,?,?,?)",
+    "coach",
+    "Coach",
+    "coach@test.com",
+    hashPassword("TestPassword123!"),
+    "admin",
+  );
+  service.createClient({
+    name: "First Client",
+    email: "client@test.com",
+    password: "TestPassword123!",
+    goal: 2000,
+  });
+  service.createClient({
+    name: "Second Client",
+    email: "other@test.com",
+    password: "TestPassword123!",
+    goal: 1800,
+  });
+  repo.run(
+    "INSERT INTO foods VALUES (?,?,?,?,?,?,?)",
+    "food",
+    "Test rice",
+    130,
+    2.7,
+    28,
+    0.3,
+    "test",
+  );
+  server = app.listen(0);
+  await new Promise((r) => server.once("listening", r));
+  base = "http://127.0.0.1:" + server.address().port + "/api";
+});
+after(async () => {
+  await new Promise((r) => server.close(r));
+  const { db } = await import("../src/database/client.js");
+  db.close();
+  rmSync(temp, { recursive: true });
+});
+test("authenticated wellness workflow with isolation and booking collision protection", async () => {
+  assert.equal((await req("/content")).status, 401);
+  assert.equal(
+    (
+      await req("/auth/login", "POST", {
+        email: "client@test.com",
+        password: "wrong",
+      })
+    ).status,
+    401,
+  );
+  const login = await req("/auth/login", "POST", {
+    email: "client@test.com",
+    password: "TestPassword123!",
+  });
+  assert.equal(login.status, 200);
+  clientCookie = login.cookie;
+  coachCookie = (
+    await req("/auth/login", "POST", {
+      email: "coach@test.com",
+      password: "TestPassword123!",
+    })
+  ).cookie;
+  otherCookie = (
+    await req("/auth/login", "POST", {
+      email: "other@test.com",
+      password: "TestPassword123!",
+    })
+  ).cookie;
+  assert.equal(
+    (await req("/clients", "GET", undefined, clientCookie)).status,
+    403,
+  );
+  const today = new Date().toISOString().slice(0, 10);
+  assert.equal(
+    (
+      await req(
+        "/logs",
+        "POST",
+        { food_id: "food", date: today, grams: -1, meal: "Lunch" },
+        clientCookie,
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await req(
+        "/logs",
+        "POST",
+        { food_id: "food", date: today, grams: 200, meal: "Lunch" },
+        clientCookie,
+      )
+    ).status,
+    201,
+  );
+  const logs = await req("/logs?date=" + today, "GET", undefined, clientCookie);
+  assert.equal(logs.body[0].calories, 260);
+  const uid = login.body.id;
+  assert.equal(
+    (
+      await req(
+        "/logs?date=" + today + "&user_id=" + uid,
+        "GET",
+        undefined,
+        otherCookie,
+      )
+    ).body.length,
+    0,
+  );
+  assert.equal(
+    (
+      await req(
+        "/logs?date=" + today + "&user_id=" + uid,
+        "GET",
+        undefined,
+        coachCookie,
+      )
+    ).body.length,
+    1,
+  );
+  const starts_at = new Date(Date.now() + 86400000).toISOString();
+  const slot = await req(
+    "/slots",
+    "POST",
+    { starts_at, minutes: 30 },
+    coachCookie,
+  );
+  assert.equal(slot.status, 201);
+  slotId = slot.body.id;
+  assert.equal(
+    (
+      await req(
+        "/slots",
+        "POST",
+        {
+          starts_at: new Date(Date.parse(starts_at) + 600000).toISOString(),
+          minutes: 30,
+        },
+        coachCookie,
+      )
+    ).status,
+    409,
+  );
+  const booked = await req(
+    "/appointments",
+    "POST",
+    { slot_id: slotId, note: "Test" },
+    clientCookie,
+  );
+  assert.equal(booked.status, 201);
+  bookingId = booked.body.id;
+  assert.equal(
+    (await req("/appointments", "POST", { slot_id: slotId }, otherCookie))
+      .status,
+    409,
+  );
+  assert.equal(
+    (await req("/appointments/" + bookingId, "DELETE", undefined, otherCookie))
+      .status,
+    404,
+  );
+  assert.equal(
+    (await req("/appointments/" + bookingId, "DELETE", undefined, clientCookie))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await req("/appointments", "POST", { slot_id: slotId }, otherCookie))
+      .status,
+    201,
+  );
+  assert.equal((await req("/content", "POST", {}, clientCookie)).status, 403);
+  const draft = service.saveContent({
+    title: "Private draft",
+    category: "Recipe",
+    description: "Draft example",
+    ingredients: "",
+    instructions: "",
+    duration: 10,
+    calories: 0,
+    image: "https://example.com/a.jpg",
+    video_url: "",
+    published: 0,
+  });
+  assert.equal(
+    (await req("/content", "GET", undefined, clientCookie)).body.some(
+      (x) => x.id === draft.id,
+    ),
+    false,
+  );
+  await req("/auth/logout", "POST", undefined, clientCookie);
+  assert.equal(
+    (await req("/auth/me", "GET", undefined, clientCookie)).status,
+    401,
+  );
+});

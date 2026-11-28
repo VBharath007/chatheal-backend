@@ -1,0 +1,50 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import ExcelJS from 'exceljs';
+const temp=mkdtempSync(join(tmpdir(),'diet-test-'));process.env.DATABASE_PATH=join(temp,'test.sqlite');
+const {app}=await import('../src/app.js');const {repo}=await import('../src/repositories/portal.repository.js');const {db}=await import('../src/database/client.js');const {hashPassword}=await import('../src/shared/password.js');const {todayIST}=await import('../src/diet/routes.js');
+let server,base,cookies={};
+const today=todayIST();const dt=new Date(today+'T00:00:00Z');const day=(dt.getUTCDay()+6)%7;dt.setUTCDate(dt.getUTCDate()-day);const week=dt.toISOString().slice(0,10);
+async function call(path,method='GET',body,who='coach'){const r=await fetch(base+'/diet'+path,{method,headers:{'Content-Type':'application/json',...(cookies[who]?{cookie:cookies[who]}:{})},body:body?JSON.stringify(body):undefined});return {status:r.status,body:await r.json()};}
+before(async()=>{for(const id of ['coach','alice','bob','cara'])repo.run('INSERT INTO users(id,name,email,password,role) VALUES (?,?,?,?,?)',id,id,id+'@example.com',hashPassword('TestingPassword123!'),id==='coach'?'admin':'client');server=app.listen(0);await new Promise(r=>server.once('listening',r));base='http://127.0.0.1:'+server.address().port+'/api';for(const id of ['coach','alice','bob','cara']){const r=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:id+'@example.com',password:'TestingPassword123!'})});cookies[id]=r.headers.get('set-cookie').split(';')[0];}});
+after(async()=>{await new Promise(r=>server.close(r));db.close();rmSync(temp,{recursive:true});});
+test('real workbook import, category isolation, draft, publication, submit, pending and Excel export',async()=>{
+ assert.equal((await call('/categories','GET',null,'anonymous')).status,401);
+ assert.equal((await call('/categories','POST',{name:'A'},'alice')).status,403);
+ const a=(await call('/categories','POST',{name:'A'})).body;const b=(await call('/categories','POST',{name:'B'})).body;
+ for(const id of ['alice','cara'])assert.equal((await call('/members/'+id,'PUT',{category_id:a.id})).status,200);
+ await call('/members/bob','PUT',{category_id:b.id});
+ const imported=await call('/import','POST',{base64:readFileSync(new URL('./fixtures/weekly-layout.xlsx',import.meta.url)).toString('base64')});assert.equal(imported.status,200);assert.deepEqual([...new Set(imported.body.items.map(x=>x.day))],[0,1,2,3,4,5,6]);assert(imported.body.items.some(x=>x.food==='curd 150 g, 1tbs(14 g) chia seeds(soak half an hour), apple 100 gm'));assert(!imported.body.items.some(x=>x.meal==='Mid-Morning'));assert(imported.body.items.every(x=>x.source&&x.planned===''));
+ const p={category_id:a.id,week,title:'Week one',items:imported.body.items};const draft=await call('/plans','POST',p);assert.equal(draft.status,200);const id=draft.body.id;
+ assert.equal((await call('/today?date='+today,'GET',null,'alice')).body.plan,null);
+ assert.equal((await call('/plans/'+id+'/publish','POST',{},'alice')).status,403);
+ assert.equal((await call('/plans/'+id+'/publish','POST',{})).status,200);
+ assert.equal((await call('/plans/'+id+'/publish','POST',{})).status,409);
+ assert.equal((await call('/plans','POST',p)).status,409);
+ const assigned=(await call('/today?date='+today,'GET',null,'alice')).body.plan;assert(assigned.items.every(x=>x.day===day));assert.equal((await call('/today?date='+today+'&user_id=alice','GET',null,'bob')).body.plan,null);
+ const entries=assigned.items.map((i,k)=>({id:i.id,status:k===0?'changed':k===1?'skipped':'planned',quantity:k===0?200:null,unit:'g',note:k===0?'Actual amount':''}));const report={date:today,plan_id:id,submit:true,entries,extras:[]};
+ assert.equal((await call('/report','PUT',report,'bob')).status,403);
+ assert.equal((await call('/report','PUT',{...report,entries:entries.slice(1)},'alice')).status,400);
+ assert.equal((await call('/report','PUT',{...report,entries:[...entries,entries[0]]},'alice')).status,400);
+ assert.equal((await call('/report','PUT',{...report,entries:entries.map((e,i)=>i===0?{...e,quantity:-3}:e)},'alice')).status,400);
+ assert.equal((await call('/report','PUT',{...report,submit:false,entries:entries.slice(0,1)},'alice')).status,200);
+ let rs=(await call('/reports?date='+today)).body;assert.equal(rs.length,2);assert(rs.every(r=>!r.submitted_at&&r.entries.length===0));
+ assert.equal((await call('/report','PUT',report,'alice')).status,200);
+ assert.equal((await call('/report','PUT',report,'alice')).status,409);
+ rs=(await call('/reports?date='+today)).body;assert.equal(rs.filter(r=>r.submitted_at).length,1);assert.equal(rs.filter(r=>!r.submitted_at).length,1);
+ assert.equal((await call('/reports?date='+today,'GET',null,'alice')).status,403);
+ const r=await fetch(base+'/diet/reports.xlsx?date='+today,{headers:{cookie:cookies.coach}});assert.equal(r.status,200);const wb=new ExcelJS.Workbook();await wb.xlsx.load(Buffer.from(await r.arrayBuffer()));const rows=wb.worksheets[0].getSheetValues();assert(rows.some(x=>x?.[3]==='alice'&&x[9]===200));assert(rows.some(x=>x?.[3]==='cara'&&x[11]==='Pending'));
+ assert.equal((await fetch(base+'/diet/my-report.xlsx?date='+today,{headers:{cookie:cookies.bob}})).status,404);
+ // Existing published recipients stay fixed after a membership change.
+ await call('/members/alice','PUT',{category_id:b.id});assert.equal((await call('/today?date='+today,'GET',null,'alice')).body.plan.id,id);
+ const second=(await call('/plans','POST',{...p,category_id:b.id})).body;assert.equal((await call('/plans/'+second.id+'/publish','POST',{})).status,409);
+ assert.equal(repo.one('SELECT COUNT(*) n FROM diet_recipients WHERE plan_id=?',second.id).n,0);
+});
+test('invalid workbook and dates are rejected; formulas are not treated as food',async()=>{
+ assert.equal((await call('/import','POST',{base64:'not-a-workbook'})).status,400);
+ assert.equal((await call('/today?date=2026-02-30','GET',null,'alice')).status,400);
+ const w=new ExcelJS.Workbook();const s=w.addWorksheet('Diet');s.addRow(['Day','Breakfast']);s.addRow(['Monday',{formula:'1+1',result:2}]);assert.equal((await call('/import','POST',{base64:Buffer.from(await w.xlsx.writeBuffer()).toString('base64')})).status,400);
+});

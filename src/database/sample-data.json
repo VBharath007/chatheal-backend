@@ -1,0 +1,192 @@
+{
+  "content": [
+    {
+      "id": "r1",
+      "title": "The everyday nourish bowl",
+      "category": "Recipe",
+      "description": "A colourful bowl of chickpeas, crunchy vegetables and a bright lemon dressing. Simple ingredients, a satisfying lunch.",
+      "ingredients": "100 g cooked chickpeas\n\u00bd cucumber\n1 tomato\n\u00bd avocado\n1 tbsp lemon juice\n1 tsp olive oil",
+      "instructions": "Rinse and drain the chickpeas.\nChop the vegetables into bite-sized pieces.\nWhisk lemon juice and olive oil.\nToss everything together and serve fresh.",
+      "duration": 15,
+      "calories": 380,
+      "image": "https://images.unsplash.com/photo-1511690743698-d9d85f2fbf38?auto=format&fit=crop&w=1000&q=85",
+      "video_url": "",
+      "published": 1
+    },
+    {
+      "id": "r2",
+      "title": "A brighter breakfast",
+      "category": "Recipe",
+      "description": "Creamy oats with seasonal berries and toasted seeds for a gentle start to your morning.",
+      "ingredients": "40 g rolled oats\n150 ml milk\n75 g berries\n1 tsp pumpkin seeds",
+      "instructions": "Simmer oats and milk for 5 minutes.\nSpoon into a bowl.\nTop with berries and seeds.",
+      "duration": 10,
+      "calories": 290,
+      "image": "https://images.unsplash.com/photo-1517673400267-0251440c45dc?auto=format&fit=crop&w=1000&q=85",
+      "video_url": "",
+      "published": 1
+    },
+    {
+      "id": "w1",
+      "title": "Make room for a little calm",
+      "category": "Mindfulness",
+      "description": "Pause, breathe and bring your attention back to the present. A gentle guided practice for your day.",
+      "ingredients": "",
+      "instructions": "Find a comfortable seat.\nRelax your shoulders.\nNotice your breath without trying to change it.",
+      "duration": 12,
+      "calories": 0,
+      "image": "https://images.unsplash.com/photo-1506126613408-eca07ce68773?auto=format&fit=crop&w=1000&q=85",
+      "video_url": "",
+      "published": 1
+    },
+    {
+      "id": "w2",
+      "title": "Move well, feel more like you",
+      "category": "Movement",
+      "description": "A gentle full-body mobility routine. Move within a comfortable range and pause whenever you need.",
+      "ingredients": "",
+      "instructions": "Begin with a gentle warm-up.\nFollow your coach\u2019s recommended movement plan.",
+      "duration": 20,
+      "calories": 0,
+      "image": "https://images.unsplash.com/photo-1544367567-0f2fcb009e0b?auto=format&fit=crop&w=1000&q=85",
+      "video_url": "",
+      "published": 1
+    },
+    {
+      "id": "r3",
+      "title": "Fresh, green & full of goodness",
+      "category": "Recipe",
+      "description": "A crisp seasonal salad with a creamy herb dressing. Make it your own with vegetables you love.",
+      "ingredients": "100 g mixed greens\n\u00bd cucumber\n50 g cooked lentils\n2 tbsp yogurt\nFresh herbs",
+      "instructions": "Wash the greens.\nCombine yogurt and herbs.\nToss with cucumber and lentils.",
+      "duration": 10,
+      "calories": 240,
+      "image": "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=1000&q=85",
+      "video_url": "",
+      "published": 1
+    },
+    {
+      "id": "w3",
+      "title": "Small habits. Lasting change.",
+      "category": "Wellness",
+      "description": "Build a routine that fits real life. Explore small, repeatable steps with your coach.",
+      "ingredients": "",
+      "instructions": "Pick one small habit.\nConnect it with an existing routine.\nReflect on your progress each week.",
+      "duration": 8,
+      "calories": 0,
+      "image": "https://images.unsplash.com/photo-1499209974431-9dddcece7f88?auto=format&fit=crop&w=1000&q=85",
+      "video_url": "",
+      "published": 1
+    }
+  ],
+  "foods": [
+    {
+      "id": "0",
+      "name": "Idli, steamed",
+      "calories": 146,
+      "protein": 4.5,
+      "carbs": 28,
+      "fat": 1,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "1",
+      "name": "Dosa, plain",
+      "calories": 168,
+      "protein": 4,
+      "carbs": 28,
+      "fat": 4,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "2",
+      "name": "Rice, cooked",
+      "calories": 130,
+      "protein": 2.7,
+      "carbs": 28,
+      "fat": 0.3,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "3",
+      "name": "Sambar",
+      "calories": 70,
+      "protein": 3,
+      "carbs": 10,
+      "fat": 2,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "4",
+      "name": "Banana",
+      "calories": 89,
+      "protein": 1.1,
+      "carbs": 23,
+      "fat": 0.3,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "5",
+      "name": "Oats, dry",
+      "calories": 389,
+      "protein": 17,
+      "carbs": 66,
+      "fat": 7,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "6",
+      "name": "Chickpeas, cooked",
+      "calories": 164,
+      "protein": 8.9,
+      "carbs": 27,
+      "fat": 2.6,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "7",
+      "name": "Curd, plain",
+      "calories": 61,
+      "protein": 3.5,
+      "carbs": 4.7,
+      "fat": 3.3,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "8",
+      "name": "Egg, boiled",
+      "calories": 155,
+      "protein": 13,
+      "carbs": 1.1,
+      "fat": 11,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "9",
+      "name": "Chicken breast, cooked",
+      "calories": 165,
+      "protein": 31,
+      "carbs": 0,
+      "fat": 3.6,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "10",
+      "name": "Apple",
+      "calories": 52,
+      "protein": 0.3,
+      "carbs": 14,
+      "fat": 0.2,
+      "source": "Illustrative seed; per 100 g"
+    },
+    {
+      "id": "11",
+      "name": "Almonds",
+      "calories": 579,
+      "protein": 21,
+      "carbs": 22,
+      "fat": 50,
+      "source": "Illustrative seed; per 100 g"
+    }
+  ]
+}

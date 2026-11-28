@@ -1,0 +1,69 @@
+import { z } from "zod";
+export const date = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine(
+    (s) =>
+      !Number.isNaN(Date.parse(s)) &&
+      new Date(s).toISOString().slice(0, 10) === s,
+    "Invalid date",
+  );
+const https = z.string().refine((s) => {
+  try {
+    return new URL(s).protocol === "https:";
+  } catch {
+    return false;
+  }
+}, "Use an HTTPS URL");
+export const schemas = {
+  login: z.object({
+    email: z.email().transform((s) => s.toLowerCase()),
+    password: z.string().min(1).max(200),
+  }),
+  client: z.object({
+    name: z.string().min(2).max(100),
+    email: z.email().transform((s) => s.toLowerCase()),
+    password: z.string().min(12).max(128),
+    goal: z.coerce.number().int().min(800).max(6000).default(2000),
+  }),
+  profile: z.object({ name: z.string().min(2).max(100) }),
+  clientUpdate: z.object({
+    goal: z.coerce.number().int().min(800).max(6000).optional(),
+    active: z.coerce.number().int().min(0).max(1).optional(),
+  }),
+  log: z.object({
+    food_id: z.string(),
+    date,
+    meal: z.enum(["Breakfast", "Lunch", "Dinner", "Snack"]),
+    grams: z.coerce.number().positive().max(5000),
+  }),
+  content: z.object({
+    title: z.string().min(3).max(150),
+    category: z.enum(["Recipe", "Wellness", "Movement", "Mindfulness"]),
+    description: z.string().min(5).max(3000),
+    ingredients: z.string().max(5000).default(""),
+    instructions: z.string().max(5000).default(""),
+    duration: z.coerce.number().int().min(1).max(300),
+    calories: z.coerce.number().int().min(0).max(5000).default(0),
+    image: https,
+    video_url: z.union([z.literal(""), https]).default(""),
+    published: z.coerce.number().int().min(0).max(1).default(1),
+  }),
+  slot: z.object({
+    starts_at: z.iso.datetime(),
+    minutes: z.coerce.number().int().min(15).max(120),
+  }),
+  appointment: z.object({
+    slot_id: z.string(),
+    note: z.string().max(1000).default(""),
+  }),
+  live: z.object({
+    title: z.string().min(3).max(150),
+    starts_at: z.iso.datetime(),
+    minutes: z.coerce.number().int().min(10).max(180),
+    client_id: z.string().optional().default(""),
+    category_id: z.string().optional().default(""),
+    category_name: z.string().max(150).optional().default(""),
+    meeting_url: z.union([z.literal(""), https]).optional().default(""),
+  }),
+};
