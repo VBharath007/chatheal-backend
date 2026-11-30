@@ -67,7 +67,7 @@ def main() -> int:
 
     detector = FoodDetector(
         weights_path,
-        conf=float(os.environ.get("NUTRISCAN_CONF", 0.15)),
+        conf=float(os.environ.get("NUTRISCAN_CONF", 0.20)),
         iou=iou,
         device=device,
     )
@@ -79,7 +79,7 @@ def main() -> int:
     )
     coco_weights = NUTRISCAN_ROOT / "models" / "yolov8n.pt"
     coco_detector = (
-        FoodDetector(coco_weights, conf=0.15, iou=iou, device=device)
+        FoodDetector(coco_weights, conf=0.20, iou=iou, device=device)
         if coco_weights.is_file()
         else None
     )
@@ -101,62 +101,7 @@ def main() -> int:
 
             detections = detector.detect(frame)
             used_soft = False
-            if not detections:
-                soft_dets = soft_detector.detect(frame)
-                if soft_dets:
-                    detections = sorted(soft_dets, key=lambda d: d.confidence, reverse=True)[:2]
-                    used_soft = True
-
-            if detections:
-                totals = Nutrients()
-                names: list[str] = []
-                seen: set[str] = set()
-                total_grams = 0.0
-                conf_sum = 0.0
-                matched_count = 0
-
-                for det in detections:
-                    conf_sum += float(det.confidence)
-                    item = db.lookup(det.label)
-                    label_clean = display_name(det.label)
-                    if item is not None:
-                        totals += item.nutrients
-                        total_grams += _parse_grams(item.serving_desc)
-                        matched_count += 1
-                        if item.name not in seen:
-                            seen.add(item.name)
-                            names.append(item.name)
-                    elif label_clean not in seen:
-                        seen.add(label_clean)
-                        names.append(label_clean)
-                        total_grams += 150.0
-
-                avg_conf = conf_sum / len(detections)
-                assumptions = [
-                    f"Detected locally with NutriScan YOLOv8 ({len(detections)} item(s))"
-                    + (" using low-confidence fallback." if used_soft else ".")
-                ]
-                if matched_count < len(detections):
-                    assumptions.append(
-                        "Some detected items had no exact nutrition match in foods.csv; review macros before saving."
-                    )
-
-                payload = {
-                    "isFood": True,
-                    "foodName": ", ".join(names) or "Identified food",
-                    "portionGrams": round(total_grams, 1),
-                    "calories": round(totals.calories, 1),
-                    "protein": round(totals.protein_g, 1),
-                    "carbs": round(totals.carbs_g, 1),
-                    "fat": round(totals.fat_g, 1),
-                    "fiber": round(totals.fiber_g, 1),
-                    "confidence": round(max(0.0, min(1.0, avg_conf)), 3),
-                    "assumptions": assumptions,
-                }
-                print(json.dumps({"id": req_id, "ok": True, "data": payload}), flush=True)
-                continue
-
-            if coco_detector is not None:
+            if not detections and coco_detector is not None:
                 coco_dets = [
                     d for d in coco_detector.detect(frame)
                     if d.label.lower() in COCO_FOOD_FALLBACK
@@ -215,6 +160,61 @@ def main() -> int:
                     }
                     print(json.dumps({"id": req_id, "ok": True, "data": payload}), flush=True)
                     continue
+
+            if not detections:
+                soft_dets = soft_detector.detect(frame)
+                if soft_dets:
+                    detections = sorted(soft_dets, key=lambda d: d.confidence, reverse=True)[:2]
+                    used_soft = True
+
+            if detections:
+                totals = Nutrients()
+                names: list[str] = []
+                seen: set[str] = set()
+                total_grams = 0.0
+                conf_sum = 0.0
+                matched_count = 0
+
+                for det in detections:
+                    conf_sum += float(det.confidence)
+                    item = db.lookup(det.label)
+                    label_clean = display_name(det.label)
+                    if item is not None:
+                        totals += item.nutrients
+                        total_grams += _parse_grams(item.serving_desc)
+                        matched_count += 1
+                        if item.name not in seen:
+                            seen.add(item.name)
+                            names.append(item.name)
+                    elif label_clean not in seen:
+                        seen.add(label_clean)
+                        names.append(label_clean)
+                        total_grams += 150.0
+
+                avg_conf = conf_sum / len(detections)
+                assumptions = [
+                    f"Detected locally with NutriScan YOLOv8 ({len(detections)} item(s))"
+                    + (" using low-confidence fallback." if used_soft else ".")
+                ]
+                if matched_count < len(detections):
+                    assumptions.append(
+                        "Some detected items had no exact nutrition match in foods.csv; review macros before saving."
+                    )
+
+                payload = {
+                    "isFood": True,
+                    "foodName": ", ".join(names) or "Identified food",
+                    "portionGrams": round(total_grams, 1),
+                    "calories": round(totals.calories, 1),
+                    "protein": round(totals.protein_g, 1),
+                    "carbs": round(totals.carbs_g, 1),
+                    "fat": round(totals.fat_g, 1),
+                    "fiber": round(totals.fiber_g, 1),
+                    "confidence": round(max(0.0, min(1.0, avg_conf)), 3),
+                    "assumptions": assumptions,
+                }
+                print(json.dumps({"id": req_id, "ok": True, "data": payload}), flush=True)
+                continue
 
             payload = {
                 "isFood": False,
