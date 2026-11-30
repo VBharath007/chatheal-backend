@@ -116,7 +116,7 @@ def main() -> int:
                         lbl = det.label.lower()
                         lookup_key = det.label
                         if lbl in ("cup", "wine glass", "bottle"):
-                            x1, y1, x2, y2 = [int(v) for v in det.xyxy]
+                            x1, y1, x2, y2 = [int(v) for v in det.box]
                             crop = frame[max(0, y1):max(1, y2), max(0, x1):max(1, x2)]
                             if crop.size > 0:
                                 b, g, r = crop.mean(axis=(0, 1))
