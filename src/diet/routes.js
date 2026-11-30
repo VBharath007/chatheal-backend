@@ -127,7 +127,7 @@ diet.post('/food-scan', async (req,res,next) => {
 
   if (process.env.GEMINI_API_KEY) {
    try {
-    const model = process.env.GEMINI_VISION_MODEL || 'gemini-2.0-flash';
+    const model = process.env.GEMINI_VISION_MODEL || 'gemini-2.5-flash';
     const gemRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`, {
      method: 'POST',
      headers: { 'Content-Type': 'application/json' },
