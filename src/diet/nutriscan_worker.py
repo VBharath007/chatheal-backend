@@ -168,7 +168,16 @@ def main() -> int:
                     grams = cal = pro = carb = fat = fib = conf_sum = 0.0
                     for det in top:
                         conf_sum += float(det.confidence)
-                        item = db.lookup(det.label)
+                        lbl = det.label.lower()
+                        lookup_key = det.label
+                        if lbl in ("cup", "wine glass", "bottle"):
+                            x1, y1, x2, y2 = [int(v) for v in det.xyxy]
+                            crop = frame[max(0, y1):max(1, y2), max(0, x1):max(1, x2)]
+                            if crop.size > 0:
+                                b, g, r = crop.mean(axis=(0, 1))
+                                if g > r + 4 and g > b + 4:
+                                    lookup_key = "white pumpkin juice"
+                        item = db.lookup(lookup_key)
                         if item is not None:
                             g = _parse_grams(item.serving_desc)
                             c, p, cb, f, fb = (
