@@ -121,7 +121,7 @@ function ensureWorker() {
   return readyPromise;
 }
 
-export async function scanFoodWithNutriScan(image) {
+async function sendWorkerRequest(payload) {
   await ensureWorker();
   const id = crypto.randomUUID();
   return new Promise((resolve, reject) => {
@@ -131,7 +131,7 @@ export async function scanFoodWithNutriScan(image) {
     }, 30000);
 
     pending.set(id, { resolve, reject, timer });
-    worker.stdin.write(JSON.stringify({ id, image }) + "\n", (err) => {
+    worker.stdin.write(JSON.stringify({ id, ...payload }) + "\n", (err) => {
       if (err) {
         pending.delete(id);
         clearTimeout(timer);
@@ -139,4 +139,12 @@ export async function scanFoodWithNutriScan(image) {
       }
     });
   });
+}
+
+export function scanFoodWithNutriScan(image) {
+  return sendWorkerRequest({ image });
+}
+
+export function lookupFoodWithNutriScan(query) {
+  return sendWorkerRequest({ action: "lookup", query });
 }

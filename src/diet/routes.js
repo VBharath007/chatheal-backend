@@ -9,7 +9,7 @@ import { repo } from '../repositories/portal.repository.js';
 import { admin } from '../middleware/auth.js';
 import { ensure } from '../shared/errors.js';
 import { date } from '../shared/schemas.js';
-import { scanFoodWithNutriScan } from './nutriscan.js';
+import { scanFoodWithNutriScan, lookupFoodWithNutriScan } from './nutriscan.js';
 export const diet = Router();
 export const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 export const todayIST = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
@@ -125,6 +125,41 @@ diet.post('/food-scan', async (req,res,next) => {
    disclaimer
   });
 
+  if (process.env.GEMINI_API_KEY) {
+   try {
+    const model = process.env.GEMINI_VISION_MODEL || 'gemini-2.0-flash';
+    const gemRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`, {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/json' },
+     signal: AbortSignal.timeout(30000),
+     body: JSON.stringify({
+      contents: [{
+       parts: [
+        { text: 'Identify all visible foods (including South Indian & North Indian dishes such as idli, dosa, sambar, pongal, chapati, biryani, curries, juices) in this photo and estimate total portionGrams, calories (kcal), protein (g), carbs (g), fat (g), fiber (g). Reply ONLY with JSON matching: {"isFood":boolean,"foodName":string,"portionGrams":number,"calories":number,"protein":number,"carbs":number,"fat":number,"fiber":number,"confidence":number,"assumptions":string[]}' },
+        { inline_data: { mime_type: mime[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : mime[1].toLowerCase(), data: encoded } }
+       ]
+      }],
+      generationConfig: { responseMimeType: 'application/json' }
+     })
+    });
+    const gemJson = await gemRes.json().catch(() => ({}));
+    const gemText = gemJson?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (gemRes.ok && gemText) {
+     const parsed = JSON.parse(gemText);
+     ensure(parsed.isFood !== false, 422, 'No food was detected. Please upload a clear food photo.');
+     res.set('Cache-Control', 'no-store');
+     return res.json({
+      success: true,
+      data: formatResult(parsed, 'Gemini Vision AI estimate. Please review portion and nutrition before saving.')
+     });
+    }
+    console.error('Gemini food scan failed:', gemJson?.error?.message || gemRes.status);
+   } catch (gemErr) {
+    if (gemErr?.status === 422) throw gemErr;
+    console.error('Gemini food scan error:', gemErr?.message || gemErr);
+   }
+  }
+
   let nutriError = null;
   let nutriNoFood = false;
   try {
@@ -211,6 +246,27 @@ diet.post('/food-scan', async (req,res,next) => {
   res.json({
    success: true,
    data: formatResult(nutrition, 'AI estimate only. Portion size and nutrition may differ from the actual recipe. Please review before saving.')
+  });
+ } catch (error) {
+  next(error);
+ }
+});
+
+diet.post('/food-lookup', async (req, res, next) => {
+ try {
+  ensure(req.user.role === 'client', 403, 'Client access required');
+  const { query } = z.object({ query: z.string().trim().min(1).max(300) }).parse(req.body);
+  const result = await lookupFoodWithNutriScan(query);
+  if (!result?.isFood) {
+   return res.status(404).json({ error: `No nutrition match found for "${query}". Try e.g. idli, sambar, masala dosa, chapati, butter chicken.` });
+  }
+  res.set('Cache-Control', 'no-store');
+  res.json({
+   success: true,
+   data: {
+    ...result,
+    disclaimer: 'NutriScan South & North Indian database estimate. Please review before saving.'
+   }
   });
  } catch (error) {
   next(error);

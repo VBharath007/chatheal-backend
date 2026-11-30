@@ -95,6 +95,36 @@ def main() -> int:
         try:
             req = json.loads(line)
             req_id = req.get("id")
+            if req.get("action") == "lookup":
+                query = str(req.get("query") or "").strip()
+                parts = [p.strip() for p in re.split(r"[,+&]+|\band\b", query, flags=re.I) if p.strip()]
+                totals = Nutrients()
+                names: list[str] = []
+                seen: set[str] = set()
+                grams = 0.0
+                for part in parts:
+                    item = db.lookup(part)
+                    if item is not None:
+                        totals += item.nutrients
+                        grams += _parse_grams(item.serving_desc)
+                        if item.name not in seen:
+                            seen.add(item.name)
+                            names.append(item.name)
+                payload = {
+                    "isFood": bool(names),
+                    "foodName": ", ".join(names) or query,
+                    "portionGrams": round(grams, 1),
+                    "calories": round(totals.calories, 1),
+                    "protein": round(totals.protein_g, 1),
+                    "carbs": round(totals.carbs_g, 1),
+                    "fat": round(totals.fat_g, 1),
+                    "fiber": round(totals.fiber_g, 1),
+                    "confidence": 1.0 if names else 0.0,
+                    "assumptions": ["Matched from NutriScan South & North Indian nutrition database."],
+                }
+                print(json.dumps({"id": req_id, "ok": True, "data": payload}), flush=True)
+                continue
+
             frame = _decode_data_url(req["image"])
             if frame is None:
                 raise ValueError("Unsupported or unreadable image.")
