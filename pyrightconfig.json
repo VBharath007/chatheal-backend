@@ -1,0 +1,5 @@
+{
+  "extraPaths": ["../NutriScan-main/src"],
+  "venvPath": "../NutriScan-main",
+  "venv": ".venv"
+}
