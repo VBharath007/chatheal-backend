@@ -9,6 +9,7 @@ import { repo } from '../repositories/portal.repository.js';
 import { admin } from '../middleware/auth.js';
 import { ensure } from '../shared/errors.js';
 import { date } from '../shared/schemas.js';
+import { scanFoodWithNutriScan } from './nutriscan.js';
 export const diet = Router();
 export const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 export const todayIST = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
@@ -78,6 +79,144 @@ diet.put('/report',(req,res)=>{
  const old=repo.one('SELECT * FROM diet_reports WHERE plan_id=? AND user_id=? AND date=?',p.id,req.user.id,b.date);ensure(!old?.submitted_at,409,'Report already submitted and locked');
  const now=new Date().toISOString();repo.run(`INSERT INTO diet_reports VALUES (?,?,?,?,?,?,?) ON CONFLICT(plan_id,user_id,date) DO UPDATE SET entries=excluded.entries,extras=excluded.extras,submitted_at=excluded.submitted_at,updated_at=excluded.updated_at`,p.id,req.user.id,b.date,JSON.stringify(b.entries),JSON.stringify(b.extras),b.submit?now:null,now);res.json({ok:true,submitted_at:b.submit?now:null});
 });
+
+const foodScanImage = z.string()
+ .min(1)
+ .max(5_500_000)
+ .regex(/^data:image\/(jpeg|jpg|png|webp);base64,/i, 'Upload a JPG, PNG or WebP food image');
+const foodNutritionSchema = {
+ type: 'object',
+ additionalProperties: false,
+ properties: {
+  isFood: { type: 'boolean' },
+  foodName: { type: 'string' },
+  portionGrams: { type: 'number' },
+  calories: { type: 'number' },
+  protein: { type: 'number' },
+  carbs: { type: 'number' },
+  fat: { type: 'number' },
+  fiber: { type: 'number' },
+  confidence: { type: 'number' },
+  assumptions: { type: 'array', items: { type: 'string' } }
+ },
+ required: ['isFood','foodName','portionGrams','calories','protein','carbs','fat','fiber','confidence','assumptions']
+};
+diet.post('/food-scan', async (req,res,next) => {
+ try {
+  ensure(req.user.role === 'client', 403, 'Client access required');
+  const { image } = z.object({ image: foodScanImage }).parse(req.body);
+  const [header, encoded] = image.split(',', 2);
+  const bytes = Buffer.from(encoded || '', 'base64');
+  ensure(bytes.length > 0 && bytes.length <= 4 * 1024 * 1024, 400, 'Image must be 4 MB or smaller.');
+  const mime = /^data:(image\/(?:jpeg|jpg|png|webp));base64,/i.exec(header + ',');
+  ensure(mime, 400, 'Unsupported image format.');
+
+  const safeNumber = (v) => Number.isFinite(Number(v)) ? Math.max(0, Math.min(100000, Number(v))) : 0;
+  const formatResult = (nutrition, disclaimer) => ({
+   foodName: String(nutrition.foodName || 'Identified food').slice(0, 300),
+   portionGrams: safeNumber(nutrition.portionGrams),
+   calories: safeNumber(nutrition.calories),
+   protein: safeNumber(nutrition.protein),
+   carbs: safeNumber(nutrition.carbs),
+   fat: safeNumber(nutrition.fat),
+   fiber: safeNumber(nutrition.fiber),
+   confidence: Math.max(0, Math.min(1, safeNumber(nutrition.confidence))),
+   assumptions: Array.isArray(nutrition.assumptions) ? nutrition.assumptions.slice(0, 8).map(x => String(x).slice(0, 400)) : [],
+   disclaimer
+  });
+
+  let nutriError = null;
+  let nutriNoFood = false;
+  try {
+   const nutri = await scanFoodWithNutriScan(image);
+   if (nutri?.isFood) {
+    res.set('Cache-Control','no-store');
+    return res.json({
+     success: true,
+     data: formatResult(nutri, 'NutriScan local estimate only. Portion size and nutrition may differ from the actual recipe. Please review before saving.')
+    });
+   }
+   nutriNoFood = true;
+  } catch (err) {
+   nutriError = err;
+   console.error('NutriScan food scan failed:', err?.message || err);
+  }
+
+  if (!process.env.OPENAI_API_KEY) {
+   if (nutriNoFood) {
+    return res.status(422).json({ error: 'No food was detected. Please upload a clear food photo.' });
+   }
+   return res.status(502).json({ error: nutriError?.message || 'Food analysis is temporarily unavailable. Please try again.' });
+  }
+
+  const aiResponse = await fetch('https://api.openai.com/v1/responses', {
+   method: 'POST',
+   headers: {
+    'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
+    'Content-Type': 'application/json'
+   },
+   signal: AbortSignal.timeout(50000),
+   body: JSON.stringify({
+    model: process.env.OPENAI_VISION_MODEL || 'gpt-4.1-mini',
+    store: false,
+    instructions: [
+     'You are a careful food identification and nutrition estimation assistant for the ChatHeal diet diary.',
+     'Inspect the supplied food photograph. Identify each visible food where possible.',
+     'Estimate the total edible portion shown in the image in grams and total nutrition for that pictured portion.',
+     'Return total calories in kcal and protein, carbohydrates, fat and dietary fiber in grams.',
+     'Do not pretend a photograph reveals exact weight, recipe, hidden oil, sugar, sauces or ingredients.',
+     'Use conservative, realistic estimates and list important uncertainty in assumptions.',
+     'If there is no food in the image, set isFood=false, foodName="Not food", and all numeric values to 0.',
+     'If food is present but identification is uncertain, make a cautious best estimate and lower confidence.',
+     'All numeric values must be non-negative. confidence must be between 0 and 1.',
+     'Do not give medical advice.'
+    ].join(' ')
+    ,
+    input: [{
+     role: 'user',
+     content: [
+      { type: 'input_text', text: 'Identify the food and estimate portion grams, calories, protein, carbs, fat and fiber for the complete visible serving. Respond using the required JSON schema.' },
+      { type: 'input_image', image_url: image, detail: 'high' }
+     ]
+    }],
+    text: {
+     format: {
+      type: 'json_schema',
+      name: 'chatheal_food_nutrition',
+      strict: true,
+      schema: foodNutritionSchema
+     }
+    },
+    max_output_tokens: 900
+   })
+  });
+
+  const aiData = await aiResponse.json().catch(() => ({}));
+  if (!aiResponse.ok) {
+   console.error('OpenAI food scan failed:', aiData?.error?.code || aiResponse.status);
+   if (nutriNoFood) {
+    return res.status(422).json({ error: 'No recognizable dish was detected by NutriScan. Please enter macros manually or try a clearer food photo.' });
+   }
+   return res.status(502).json({ error: 'AI food analysis is temporarily unavailable. Please try again.' });
+  }
+  const outputText = aiData.output_text || (aiData.output || [])
+   .flatMap(item => item.content || [])
+   .find(item => item.type === 'output_text')?.text;
+  ensure(outputText, 502, 'AI did not return a readable nutrition estimate. Please try again.');
+  let nutrition;
+  try { nutrition = JSON.parse(outputText); }
+  catch { ensure(false, 502, 'Could not read the AI nutrition estimate. Please try again.'); }
+  ensure(nutrition.isFood, 422, 'No food was detected. Please upload a clear food photo.');
+  res.set('Cache-Control','no-store');
+  res.json({
+   success: true,
+   data: formatResult(nutrition, 'AI estimate only. Portion size and nutrition may differ from the actual recipe. Please review before saving.')
+  });
+ } catch (error) {
+  next(error);
+ }
+});
+
 function reports(d,cat){return repo.all(`SELECT p.id plan_id,p.category_id,p.category_name,p.title,p.items,r.user_id,r.name,x.entries,x.extras,x.submitted_at,x.updated_at FROM diet_plans p JOIN diet_recipients r ON r.plan_id=p.id LEFT JOIN diet_reports x ON x.plan_id=p.id AND x.user_id=r.user_id AND x.date=? WHERE p.status='published' AND p.week<=? AND date(p.week,'+6 days')>=? ${cat?'AND p.category_id=?':''} ORDER BY p.category_name,r.name`,d,d,d,...(cat?[cat]:[])).map(r=>({...r,date:d,items:JSON.parse(r.items).filter(i=>i.day===weekday(d)),entries:r.submitted_at?JSON.parse(r.entries):[],extras:r.submitted_at?JSON.parse(r.extras):[]}));}
 function exportRows(rs){const rows=[['Date','User ID','Name','Category','Plan','Meal','Food','Planned quantity','Actual quantity','Unit','Status','Notes','Submitted at','Original plan cell','Replacement food','Calories (kcal)','Protein (g)','Carbs (g)','Fat (g)','Fiber (g)']];for(const r of rs){for(const i of r.items){const e=r.entries.find(e=>e.id===i.id);rows.push([r.date,r.user_id,r.name,r.category_name,r.title,i.meal,i.food,i.planned,e?.status==='changed'?e.quantity:e?.status==='skipped'?0:'',e?.status==='changed'?e.unit:'',e?.status||'Pending',e?.note||'',r.submitted_at||'',i.source,e?.replacement_food||'',e?.calories??'',e?.protein??'',e?.carbs??'',e?.fat??'',e?.fiber??'']);}for(const e of r.extras)rows.push([r.date,r.user_id,r.name,r.category_name,r.title,'Extra',e.food,'',e.quantity,e.unit,'Extra',e.note||'',r.submitted_at,'','',e.calories??'',e.protein??'',e.carbs??'',e.fat??'',e.fiber??'']);}return rows;}
 diet.get('/reports',admin,(req,res)=>{const d=date.parse(req.query.date||todayIST());res.json(reports(d,req.query.category_id?String(req.query.category_id):''));});
