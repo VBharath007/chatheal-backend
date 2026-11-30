@@ -23,10 +23,10 @@ if str(SRC_DIR) not in sys.path:
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
-from nutriscan.config import DEFAULT_IOU, DEFAULT_WEIGHTS  # noqa: E402
-from nutriscan.detector import FoodDetector, resolve_weights  # noqa: E402
-from nutriscan.nutrition import Nutrients, default_database  # noqa: E402
-from nutriscan.overlay import display_name  # noqa: E402
+from nutriscan.config import DEFAULT_IOU, DEFAULT_WEIGHTS  # type: ignore[import-not-found] # noqa: E402
+from nutriscan.detector import FoodDetector, resolve_weights  # type: ignore[import-not-found] # noqa: E402
+from nutriscan.nutrition import Nutrients, default_database  # type: ignore[import-not-found] # noqa: E402
+from nutriscan.overlay import display_name  # type: ignore[import-not-found] # noqa: E402
 
 COCO_FOOD_FALLBACK = {
     "banana": ("Banana", 118.0, 105.0, 1.3, 27.0, 0.4, 3.1),
