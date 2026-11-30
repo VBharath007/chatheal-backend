@@ -139,13 +139,46 @@ diet.post('/food-scan', async (req,res,next) => {
         { inline_data: { mime_type: mime[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : mime[1].toLowerCase(), data: encoded } }
        ]
       }],
-      generationConfig: { responseMimeType: 'application/json' }
+      generationConfig: {
+       responseMimeType: 'application/json',
+       responseSchema: {
+        type: 'OBJECT',
+        properties: {
+         isFood: { type: 'BOOLEAN' },
+         foodName: { type: 'STRING' },
+         portionGrams: { type: 'NUMBER' },
+         calories: { type: 'NUMBER' },
+         protein: { type: 'NUMBER' },
+         carbs: { type: 'NUMBER' },
+         fat: { type: 'NUMBER' },
+         fiber: { type: 'NUMBER' },
+         confidence: { type: 'NUMBER' },
+         assumptions: { type: 'ARRAY', items: { type: 'STRING' } }
+        },
+        required: ['isFood','foodName','portionGrams','calories','protein','carbs','fat','fiber','confidence','assumptions']
+       }
+      }
      })
     });
     const gemJson = await gemRes.json().catch(() => ({}));
     const gemText = gemJson?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (gemRes.ok && gemText) {
-     const parsed = JSON.parse(gemText);
+     let parsed = JSON.parse(gemText);
+     if (Array.isArray(parsed)) {
+      const items = parsed.filter(Boolean);
+      parsed = items.length ? {
+       isFood: true,
+       foodName: items.map(x => x.foodName || x.food || x.name).filter(Boolean).join(', ') || 'Identified food',
+       portionGrams: items.reduce((s, x) => s + safeNumber(x.portionGrams), 0),
+       calories: items.reduce((s, x) => s + safeNumber(x.calories), 0),
+       protein: items.reduce((s, x) => s + safeNumber(x.protein), 0),
+       carbs: items.reduce((s, x) => s + safeNumber(x.carbs), 0),
+       fat: items.reduce((s, x) => s + safeNumber(x.fat), 0),
+       fiber: items.reduce((s, x) => s + safeNumber(x.fiber), 0),
+       confidence: 0.85,
+       assumptions: []
+      } : { isFood: false };
+     }
      ensure(parsed.isFood !== false, 422, 'No food was detected. Please upload a clear food photo.');
      res.set('Cache-Control', 'no-store');
      return res.json({
