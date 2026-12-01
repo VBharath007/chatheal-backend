@@ -112,38 +112,6 @@ publicAssessmentRoutes.post("/public/assessments/:id/pay", (req, res) => {
 });
 
 publicAssessmentRoutes.get("/public-assessments", auth, admin, (req, res) => {
-  const pubRows = repo.all(
-    "SELECT * FROM public_assessments ORDER BY created_at DESC LIMIT 200",
-  );
-  const seenEmails = new Set(
-    pubRows.map((r) => String(r.email || "").trim().toLowerCase()),
-  );
-  const portalRows = repo.all(
-    "SELECT u.id as user_id, u.name, u.email, h.data, h.updated_at FROM health_assessments h JOIN users u ON u.id=h.user_id WHERE u.role='client'",
-  );
-  for (const pr of portalRows) {
-    const email = String(pr.email || "").trim().toLowerCase();
-    if (!email || seenEmails.has(email)) continue;
-    let parsed = {};
-    try {
-      parsed = JSON.parse(pr.data || "{}");
-    } catch {}
-    const id = randomUUID();
-    const now = pr.updated_at || new Date().toISOString();
-    const phone = String(parsed.contactNumber || parsed.phone || "").trim();
-    const name = String(parsed.fullName || pr.name || "Client").trim();
-    repo.run(
-      "INSERT OR IGNORE INTO public_assessments(id,name,email,phone,data,status,created_at,updated_at) VALUES (?,?,?,?,?,'submitted',?,?)",
-      id,
-      name,
-      email,
-      phone,
-      JSON.stringify({ ...parsed, email }),
-      now,
-      now,
-    );
-    seenEmails.add(email);
-  }
   const allRows = repo.all(
     "SELECT * FROM public_assessments ORDER BY created_at DESC LIMIT 200",
   );
