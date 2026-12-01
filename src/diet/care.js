@@ -155,21 +155,35 @@ export function weekNumber(joined, d) {
 }
 function estimateMacros(food) {
   const s = String(food || "").toLowerCase();
-  if (s.includes("pumpkin") || s.includes("pumkin")) return { calories: 45, protein: 1, fat: 0, carbs: 10, fiber: 2 };
+  if (s.includes("pumpkin") || s.includes("pumkin")) return { calories: 45, protein: 1, fat: 0.2, carbs: 10, fiber: 2 };
   if (s.includes("fenugreek") || s.includes("cumin 1tbs")) return { calories: 35, protein: 2, fat: 1, carbs: 5, fiber: 3 };
   if (s.includes("seeds powder")) return { calories: 140, protein: 6, fat: 11, carbs: 5, fiber: 4 };
+  if (s.includes("curd") && s.includes("chia") && s.includes("apple")) return { calories: 210, protein: 7.6, fat: 9, carbs: 26.9, fiber: 7.2 };
   if (s.includes("egg") && s.includes("chia")) return { calories: 540, protein: 26, fat: 18, carbs: 64, fiber: 13 };
+  if (s.includes("egg")) return { calories: 155, protein: 12.6, fat: 10.6, carbs: 1.1, fiber: 0 };
+  if (s.includes("payaru") && !s.includes("dosai")) return { calories: 65, protein: 4.5, fat: 0.4, carbs: 11.5, fiber: 3.8 };
+  if (s.includes("sweet potato")) return { calories: 43, protein: 0.8, fat: 0.1, carbs: 10, fiber: 1.5 };
+  if (s.includes("carror") || (s.includes("carrot") && s.includes("cucumber") && !s.includes("dosai"))) return { calories: 30, protein: 0.8, fat: 0.2, carbs: 6.5, fiber: 2 };
   if (s.includes("chicken") && s.includes("millet")) return { calories: 610, protein: 36, fat: 14, carbs: 78, fiber: 12 };
   if (s.includes("fish") && s.includes("millet")) return { calories: 580, protein: 34, fat: 12, carbs: 78, fiber: 12 };
   if (s.includes("mutton") && s.includes("millet")) return { calories: 600, protein: 35, fat: 14, carbs: 78, fiber: 12 };
   if ((s.includes("soya") || s.includes("soyachunks")) && s.includes("millet")) return { calories: 590, protein: 42, fat: 8, carbs: 82, fiber: 14 };
-  if (s.includes("dosai")) return { calories: 290, protein: 12, fat: 5, carbs: 48, fiber: 8 };
-  if (s.includes("black channa")) return { calories: 340, protein: 18, fat: 11, carbs: 42, fiber: 10 };
-  if (s.includes("adai")) return { calories: 345, protein: 15, fat: 9, carbs: 50, fiber: 9 };
-  if (s.includes("cutlet")) return { calories: 350, protein: 17, fat: 11, carbs: 44, fiber: 9 };
-  if (s.includes("rajma")) return { calories: 280, protein: 13, fat: 4, carbs: 46, fiber: 10 };
+  if (s.includes("chicken")) return { calories: 165, protein: 31, fat: 3.6, carbs: 0, fiber: 0 };
+  if (s.includes("fish")) return { calories: 130, protein: 22, fat: 4.5, carbs: 0, fiber: 0 };
+  if (s.includes("mutton")) return { calories: 210, protein: 25, fat: 12, carbs: 0, fiber: 0 };
+  if (s.includes("soya") || s.includes("soyachunks")) return { calories: 172, protein: 26, fat: 0.3, carbs: 16.5, fiber: 6.5 };
+  if (s.includes("guava")) return { calories: 102, protein: 3.8, fat: 1.4, carbs: 21.5, fiber: 8.1 };
+  if (s.includes("keerai")) return { calories: 95, protein: 4, fat: 4.5, carbs: 9, fiber: 4 };
+  if (s.includes("poriyal")) return { calories: 110, protein: 3, fat: 5.5, carbs: 12, fiber: 3.5 };
+  if (s.includes("millet") || (s.includes("sambar") && s.includes("rasam"))) return { calories: 240, protein: 6, fat: 3, carbs: 48, fiber: 5 };
+  if (s.includes("dosai") || s.includes("dosa")) return { calories: 145, protein: 6, fat: 2.5, carbs: 24, fiber: 4 };
+  if (s.includes("salad") || (s.includes("cucumber") && s.includes("tomato"))) return { calories: 45, protein: 1.5, fat: 0.3, carbs: 9.5, fiber: 3 };
+  if (s.includes("black channa")) return { calories: 210, protein: 11, fat: 3.5, carbs: 34, fiber: 9 };
+  if (s.includes("adai")) return { calories: 290, protein: 13, fat: 7.5, carbs: 42, fiber: 6 };
+  if (s.includes("cutlet")) return { calories: 250, protein: 12, fat: 9, carbs: 30, fiber: 5 };
+  if (s.includes("rajma")) return { calories: 240, protein: 12, fat: 2, carbs: 42, fiber: 9 };
   if (s.includes("amla water") || s.includes("liters")) return { calories: 30, protein: 1, fat: 0, carbs: 6, fiber: 2 };
-  return { calories: 220, protein: 9, fat: 6, carbs: 30, fiber: 5 };
+  return { calories: 150, protein: 5, fat: 4, carbs: 22, fiber: 3 };
 }
 function planTargetsForDate(id, d) {
   const dayIdx = (new Date(d + "T00:00:00Z").getUTCDay() + 6) % 7;
