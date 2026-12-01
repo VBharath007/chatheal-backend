@@ -112,13 +112,57 @@ publicAssessmentRoutes.post("/public/assessments/:id/pay", (req, res) => {
 });
 
 publicAssessmentRoutes.get("/my-assessment-status", auth, (req, res) => {
+  const uid = String(req.user?.id || "");
   const email = String(req.user?.email || "").trim().toLowerCase();
-  if (!email) return res.json(null);
+  if (!uid && !email) return res.json(null);
+  const row = repo.one(
+    "SELECT * FROM public_assessments WHERE linked_user_id=? OR (LOWER(email)=? AND ? != '') ORDER BY created_at DESC LIMIT 1",
+    uid,
+    email,
+    email,
+  );
+  res.json(formatRow(row));
+});
+
+publicAssessmentRoutes.post("/assessments/link-email", auth, (req, res) => {
+  const { email } = z
+    .object({ email: z.email().transform((s) => s.trim().toLowerCase()) })
+    .parse(req.body);
   const row = repo.one(
     "SELECT * FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
     email,
   );
-  res.json(formatRow(row));
+  ensure(
+    row,
+    404,
+    `No Health Assessment found for "${email}". Please verify the email or fill a new assessment below.`,
+  );
+  const now = new Date().toISOString();
+  repo.run(
+    "UPDATE public_assessments SET linked_user_id=?, updated_at=? WHERE id=?",
+    req.user.id,
+    now,
+    row.id,
+  );
+  let parsed = {};
+  try {
+    parsed = JSON.parse(row.data || "{}");
+  } catch {}
+  const merged = {
+    ...parsed,
+    fullName: parsed.fullName || row.name,
+    email: row.email,
+    contactNumber: parsed.contactNumber || row.phone,
+    submittedAt: parsed.submittedAt || row.created_at,
+  };
+  repo.run(
+    "INSERT INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+    req.user.id,
+    JSON.stringify(merged),
+    now,
+  );
+  const updated = repo.one("SELECT * FROM public_assessments WHERE id=?", row.id);
+  res.json({ assessment: merged, status: formatRow(updated) });
 });
 
 publicAssessmentRoutes.get("/public-assessments", auth, admin, (req, res) => {

@@ -261,17 +261,21 @@ export const service = {
       }
     }
     const targetUser = repo.one("SELECT email FROM users WHERE id=?", uid);
-    if (targetUser?.email) {
-      const pub = repo.one(
-        "SELECT data, updated_at FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
-        String(targetUser.email).trim().toLowerCase(),
-      );
-      if (pub?.data) {
-        try {
-          return { ...JSON.parse(pub.data), updated_at: pub.updated_at };
-        } catch {
-          return null;
-        }
+    const pub = targetUser?.email
+      ? repo.one(
+          "SELECT data, updated_at FROM public_assessments WHERE linked_user_id=? OR LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
+          uid,
+          String(targetUser.email).trim().toLowerCase(),
+        )
+      : repo.one(
+          "SELECT data, updated_at FROM public_assessments WHERE linked_user_id=? ORDER BY created_at DESC LIMIT 1",
+          uid,
+        );
+    if (pub?.data) {
+      try {
+        return { ...JSON.parse(pub.data), updated_at: pub.updated_at };
+      } catch {
+        return null;
       }
     }
     return null;

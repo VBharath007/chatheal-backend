@@ -25,6 +25,7 @@ for (const col of [
   "ALTER TABLE live_sessions ADD COLUMN category_id TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE live_sessions ADD COLUMN category_name TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE live_sessions ADD COLUMN meeting_url TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE public_assessments ADD COLUMN linked_user_id TEXT NOT NULL DEFAULT ''",
 ]) {
   try {
     db.exec(col);
