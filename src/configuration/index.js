@@ -1,3 +1,8 @@
+import { existsSync } from "node:fs";
+if (existsSync(".env") && typeof process.loadEnvFile === "function") {
+  process.loadEnvFile(".env");
+}
+
 export const config = {
   port: Number(process.env.PORT || 4000),
   database: process.env.DATABASE_PATH || "./data/chatheal.sqlite",
