@@ -153,7 +153,7 @@ export function weekNumber(joined, d) {
     ? null
     : Math.floor((Date.parse(d) - Date.parse(joined)) / 604800000) + 1;
 }
-function estimateMacros(food) {
+export function estimateMacros(food) {
   const s = String(food || "").toLowerCase();
   if (s.includes("pumpkin") || s.includes("pumkin")) return { calories: 45, protein: 1, fat: 0.2, carbs: 10, fiber: 2 };
   if (s.includes("fenugreek") || s.includes("cumin 1tbs")) return { calories: 35, protein: 2, fat: 1, carbs: 5, fiber: 3 };
@@ -185,7 +185,7 @@ function estimateMacros(food) {
   if (s.includes("amla water") || s.includes("liters")) return { calories: 30, protein: 1, fat: 0, carbs: 6, fiber: 2 };
   return { calories: 150, protein: 5, fat: 4, carbs: 22, fiber: 3 };
 }
-function planTargetsForDate(id, d) {
+export function planTargetsForDate(id, d) {
   const dayIdx = (new Date(d + "T00:00:00Z").getUTCDay() + 6) % 7;
   const plans = repo.all(
     "SELECT p.items FROM diet_plans p JOIN diet_recipients r ON r.plan_id=p.id WHERE r.user_id=? AND p.status='published' AND p.week<=? AND date(p.week,'+6 days')>=?",

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { care } from './care.js';
+import { care, estimateMacros, planTargetsForDate } from './care.js';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import ExcelJS from 'exceljs';
@@ -418,8 +418,8 @@ diet.get('/analytics',(req,res)=>{
           fiber+=Number(e.fiber)||0;
         }else{
           const pItem=planItems.find(pi=>pi.id===e.id);
-          const foodText=e.status==='changed'&&(e.replacement_food||e.note)?(e.replacement_food||e.note):(pItem?.food||'');
-          const est=estimateEntryMacros(foodText,e.quantity,e.unit,dbFoods);
+          const foodText=e.status==='changed'&&(e.replacement_food||e.note)?(e.replacement_food||e.note):`${pItem?.food||''} ${pItem?.planned||''}`;
+          const est=e.status==='planned'?estimateMacros(foodText):estimateEntryMacros(foodText,e.quantity,e.unit,dbFoods);
           calories+=est.calories;
           protein+=est.protein;
           carbs+=est.carbs;
@@ -478,6 +478,7 @@ diet.get('/analytics',(req,res)=>{
     fat:Math.round(totals.fat/activeDays),
     fiber:Math.round(totals.fiber/activeDays),
   };
-  res.json({date:d,today:daysData[daysData.length-1],week:{days:daysData,totals,averages,activeDays}});
+  const targets=planTargetsForDate(targetId,d);
+  res.json({date:d,targets,today:daysData[daysData.length-1],week:{days:daysData,totals,averages,activeDays}});
 });
 diet.get('/my-report.xlsx',async(req,res)=>{ensure(req.user.role==='client',403,'Client access required');const d=date.parse(req.query.date);const rs=reports(d,'').filter(r=>r.user_id===req.user.id&&r.submitted_at);ensure(rs.length,404,'No submitted report for this date');await workbookResponse(res,exportRows(rs),'My-food-report-'+d);});
