@@ -19,6 +19,7 @@ routes.put("/assessment", c.saveAssessment);
 routes.get("/clients", admin, c.clients);
 routes.post("/clients", admin, c.createClient);
 routes.patch("/clients/:id", admin, c.updateClient);
+routes.delete("/clients/:id", admin, c.deleteClient);
 routes.get("/content", c.content);
 routes.post("/content", admin, c.saveContent);
 routes.put("/content/:id", admin, c.saveContent);

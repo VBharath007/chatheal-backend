@@ -54,6 +54,38 @@ export const service = {
     const u = repo.one("SELECT * FROM users WHERE id=?", id);
     return createSession(u);
   },
+  deleteClient(id) {
+    const existing = repo.one(
+      "SELECT id FROM users WHERE id=? AND role='client'",
+      id,
+    );
+    ensure(existing, 404, "Client not found.");
+    repo.transaction(() => {
+      for (const table of [
+        "sessions",
+        "health_assessments",
+        "food_logs",
+        "appointments",
+        "live_session_recipients",
+        "diet_members",
+        "diet_recipients",
+        "diet_reports",
+        "care_charts",
+        "care_wellness",
+        "care_files",
+        "care_profiles",
+      ]) {
+        try {
+          repo.run(`DELETE FROM ${table} WHERE user_id=?`, id);
+        } catch {}
+      }
+      try {
+        repo.run("DELETE FROM live_sessions WHERE client_id=?", id);
+      } catch {}
+      repo.run("DELETE FROM users WHERE id=? AND role='client'", id);
+    });
+    return { ok: true };
+  },
   clients() {
     const day = new Date().toLocaleDateString("en-CA");
     const weekAgo = new Date(Date.now() - 6 * 86400000).toLocaleDateString(

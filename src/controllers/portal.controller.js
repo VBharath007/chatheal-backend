@@ -76,6 +76,7 @@ export const controller = {
     }
     res.json({ ok: true });
   },
+  deleteClient: (req, res) => res.json(service.deleteClient(req.params.id)),
   content: (req, res) => res.json(service.listContent(req.user)),
   saveContent: (req, res) =>
     res.json(
