@@ -111,6 +111,16 @@ publicAssessmentRoutes.post("/public/assessments/:id/pay", (req, res) => {
   res.json(formatRow(updated));
 });
 
+publicAssessmentRoutes.get("/my-assessment-status", auth, (req, res) => {
+  const email = String(req.user?.email || "").trim().toLowerCase();
+  if (!email) return res.json(null);
+  const row = repo.one(
+    "SELECT * FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
+    email,
+  );
+  res.json(formatRow(row));
+});
+
 publicAssessmentRoutes.get("/public-assessments", auth, admin, (req, res) => {
   const allRows = repo.all(
     "SELECT * FROM public_assessments ORDER BY created_at DESC LIMIT 200",

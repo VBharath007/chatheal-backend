@@ -31,26 +31,49 @@ export const service = {
   register({ name, email, password }) {
     const normalized = email.trim().toLowerCase();
     const existing = repo.one(
-      "SELECT id FROM users WHERE LOWER(email)=?",
+      "SELECT id, password FROM users WHERE LOWER(email)=?",
       normalized,
     );
-    ensure(
-      !existing,
-      409,
-      "An account with this email already exists. Please sign in.",
-    );
-    const id = randomUUID();
     const hashed = hashPassword(password);
-    repo.run(
-      "INSERT INTO users(id,name,email,password,role,goal,active) VALUES (?,?,?,?,?,?,?)",
-      id,
-      name.trim(),
+    let id;
+    if (existing && String(existing.password || "").startsWith("PENDING:")) {
+      id = existing.id;
+      repo.run(
+        "UPDATE users SET name=?, password=?, active=1 WHERE id=?",
+        name.trim(),
+        hashed,
+        id,
+      );
+    } else {
+      ensure(
+        !existing,
+        409,
+        "An account with this email already exists. Please sign in.",
+      );
+      id = randomUUID();
+      repo.run(
+        "INSERT INTO users(id,name,email,password,role,goal,active) VALUES (?,?,?,?,?,?,?)",
+        id,
+        name.trim(),
+        normalized,
+        hashed,
+        "client",
+        2000,
+        1,
+      );
+    }
+    const pubAssess = repo.one(
+      "SELECT data, updated_at FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
       normalized,
-      hashed,
-      "client",
-      2000,
-      1,
     );
+    if (pubAssess?.data) {
+      repo.run(
+        "INSERT OR IGNORE INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?)",
+        id,
+        pubAssess.data,
+        pubAssess.updated_at || new Date().toISOString(),
+      );
+    }
     const u = repo.one("SELECT * FROM users WHERE id=?", id);
     return createSession(u);
   },
@@ -108,7 +131,7 @@ export const service = {
         id,
         name,
         email,
-        hashPassword(tempPass),
+        "PENDING:" + hashPassword(tempPass),
         "client",
         2000,
         1,
@@ -230,12 +253,28 @@ export const service = {
       "SELECT data, updated_at FROM health_assessments WHERE user_id=?",
       uid,
     );
-    if (!row?.data) return null;
-    try {
-      return { ...JSON.parse(row.data), updated_at: row.updated_at };
-    } catch {
-      return null;
+    if (row?.data) {
+      try {
+        return { ...JSON.parse(row.data), updated_at: row.updated_at };
+      } catch {
+        return null;
+      }
     }
+    const targetUser = repo.one("SELECT email FROM users WHERE id=?", uid);
+    if (targetUser?.email) {
+      const pub = repo.one(
+        "SELECT data, updated_at FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
+        String(targetUser.email).trim().toLowerCase(),
+      );
+      if (pub?.data) {
+        try {
+          return { ...JSON.parse(pub.data), updated_at: pub.updated_at };
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
   },
   saveAssessment(user, data) {
     const now = new Date().toISOString();
