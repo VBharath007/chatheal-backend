@@ -185,6 +185,36 @@ export const service = {
       JSON.stringify(payload),
       now,
     );
+    try {
+      const email = String(payload.email || user.email || "").trim().toLowerCase();
+      const name = String(payload.fullName || user.name || "Client").trim();
+      const phone = String(payload.contactNumber || payload.phone || "").trim();
+      const existingPub = repo.one(
+        "SELECT id FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
+        email,
+      );
+      if (existingPub) {
+        repo.run(
+          "UPDATE public_assessments SET name=?, phone=?, data=?, updated_at=? WHERE id=?",
+          name,
+          phone,
+          JSON.stringify({ ...payload, email }),
+          now,
+          existingPub.id,
+        );
+      } else if (email) {
+        repo.run(
+          "INSERT INTO public_assessments(id,name,email,phone,data,status,created_at,updated_at) VALUES (?,?,?,?,?,'submitted',?,?)",
+          randomUUID(),
+          name,
+          email,
+          phone,
+          JSON.stringify({ ...payload, email }),
+          now,
+          now,
+        );
+      }
+    } catch {}
     return { ...payload, updated_at: now };
   },
   createClient(d) {
