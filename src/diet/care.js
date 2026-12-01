@@ -193,50 +193,11 @@ function wellness(id, d) {
         custom: {},
       };
 }
-care.get("/workspace", (req, res) => {
-  const id = client(req),
-    d = date.parse(req.query.date || today()),
-    p = profile(id),
-    isAdmin = req.user.role === "admin";
-  if (!isAdmin) delete p.private_notes;
-  const c = chart(id, d, isAdmin);
-  const files = repo.all(
-    `SELECT id,name,mime,kind,shared,week,title,created_at FROM care_files WHERE user_id=? ${isAdmin ? "" : "AND (shared=1 OR uploaded_by=?)"} ORDER BY created_at DESC`,
-    id,
-    ...(isAdmin ? [] : [id]),
-  );
-  const history = repo.all(
-    `SELECT date,published FROM care_charts WHERE user_id=? ${isAdmin ? "" : "AND published=1"} ORDER BY date DESC LIMIT 90`,
-    id,
-  );
-  const plans = repo.all(
-    `SELECT p.id,p.title,p.week FROM diet_plans p JOIN diet_recipients r ON r.plan_id=p.id WHERE r.user_id=? AND p.status='published' ORDER BY p.week DESC`,
-    id,
-  );
-  res.json({
-    profile: p,
-    chart: c,
-    totals: c ? totals(c.rows) : null,
-    wellness: wellness(id, d),
-    files,
-    history,
-    plans,
-    week_number: weekNumber(p.joined, d),
-  });
-});
-// Copy only explicitly recorded nutrition; never promote analytics estimates to actual intake.
-care.get("/report-rows", admin, (req, res) => {
-  const id = client(req),
-    d = date.parse(req.query.date);
+function submittedReportRows(id, d) {
   const reports = repo.all(
     "SELECT r.entries,r.extras,p.items FROM diet_reports r JOIN diet_plans p ON p.id=r.plan_id WHERE r.user_id=? AND r.date=? AND r.submitted_at IS NOT NULL",
     id,
     d,
-  );
-  ensure(
-    reports.length,
-    404,
-    "No submitted meal report for this client and date",
   );
   const rows = [];
   for (const r of reports) {
@@ -265,6 +226,61 @@ care.get("/report-rows", admin, (req, res) => {
         ...Object.fromEntries(keys.map((k) => [k, e[k] ?? null])),
       });
   }
+  return rows;
+}
+care.get("/workspace", (req, res) => {
+  const id = client(req),
+    d = date.parse(req.query.date || today()),
+    p = profile(id),
+    isAdmin = req.user.role === "admin";
+  if (!isAdmin) delete p.private_notes;
+  let c = chart(id, d, isAdmin);
+  if (!c && isAdmin) {
+    const autoRows = submittedReportRows(id, d);
+    if (autoRows.length) {
+      c = {
+        version: 0,
+        rows: autoRows.slice(0, 100),
+        targets: { ...p.targets },
+        note: "",
+        published: false,
+      };
+    }
+  }
+  const files = repo.all(
+    `SELECT id,name,mime,kind,shared,week,title,created_at FROM care_files WHERE user_id=? ${isAdmin ? "" : "AND (shared=1 OR uploaded_by=?)"} ORDER BY created_at DESC`,
+    id,
+    ...(isAdmin ? [] : [id]),
+  );
+  const history = repo.all(
+    `SELECT date,published FROM care_charts WHERE user_id=? ${isAdmin ? "" : "AND published=1"} ORDER BY date DESC LIMIT 90`,
+    id,
+  );
+  const plans = repo.all(
+    `SELECT p.id,p.title,p.week FROM diet_plans p JOIN diet_recipients r ON r.plan_id=p.id WHERE r.user_id=? AND p.status='published' ORDER BY p.week DESC`,
+    id,
+  );
+  res.json({
+    profile: p,
+    chart: c,
+    totals: c ? totals(c.rows) : null,
+    wellness: wellness(id, d),
+    files,
+    history,
+    plans,
+    week_number: weekNumber(p.joined, d),
+  });
+});
+// Copy only explicitly recorded nutrition; never promote analytics estimates to actual intake.
+care.get("/report-rows", admin, (req, res) => {
+  const id = client(req),
+    d = date.parse(req.query.date);
+  const rows = submittedReportRows(id, d);
+  ensure(
+    rows.length,
+    404,
+    "No submitted meal report for this client and date",
+  );
   ensure(
     rows.length <= 100,
     400,
