@@ -56,7 +56,7 @@ export const service = {
   },
   deleteClient(id) {
     const existing = repo.one(
-      "SELECT id FROM users WHERE id=? AND role='client'",
+      "SELECT id, email FROM users WHERE id=? AND role='client'",
       id,
     );
     ensure(existing, 404, "Client not found.");
@@ -82,11 +82,64 @@ export const service = {
       try {
         repo.run("DELETE FROM live_sessions WHERE client_id=?", id);
       } catch {}
+      try {
+        if (existing.email) {
+          repo.run(
+            "DELETE FROM public_assessments WHERE LOWER(email)=?",
+            existing.email.trim().toLowerCase(),
+          );
+        }
+      } catch {}
       repo.run("DELETE FROM users WHERE id=? AND role='client'", id);
     });
     return { ok: true };
   },
+  enrollPaidAssessmentClient(row) {
+    if (!row || row.status !== "paid" || !row.email) return null;
+    const email = String(row.email).trim().toLowerCase();
+    const name = String(row.name || "Client").trim() || "Client";
+    let u = repo.one("SELECT id, email FROM users WHERE LOWER(email)=?", email);
+    const now = row.paid_at || row.updated_at || new Date().toISOString();
+    if (!u) {
+      const id = randomUUID();
+      const tempPass = randomBytes(16).toString("hex");
+      repo.run(
+        "INSERT INTO users(id,name,email,password,role,goal,active) VALUES (?,?,?,?,?,?,?)",
+        id,
+        name,
+        email,
+        hashPassword(tempPass),
+        "client",
+        2000,
+        1,
+      );
+      u = { id, email };
+    }
+    const hasAssess = repo.one(
+      "SELECT user_id FROM health_assessments WHERE user_id=?",
+      u.id,
+    );
+    if (!hasAssess && row.data) {
+      const dataStr =
+        typeof row.data === "string" ? row.data : JSON.stringify(row.data);
+      repo.run(
+        "INSERT OR IGNORE INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?)",
+        u.id,
+        dataStr,
+        now,
+      );
+    }
+    return u;
+  },
   clients() {
+    try {
+      const paidAssessments = repo.all(
+        "SELECT * FROM public_assessments WHERE status='paid'",
+      );
+      for (const pa of paidAssessments) {
+        service.enrollPaidAssessmentClient(pa);
+      }
+    } catch {}
     const day = new Date().toLocaleDateString("en-CA");
     const weekAgo = new Date(Date.now() - 6 * 86400000).toLocaleDateString(
       "en-CA",
@@ -149,6 +202,11 @@ export const service = {
           ? Math.min(100, Math.round((avg7dCal / goal) * 100))
           : 0;
 
+      const paidInfo = repo.one(
+        "SELECT selected_package, amount, paid_at FROM public_assessments WHERE LOWER(email)=? AND status='paid' ORDER BY paid_at DESC LIMIT 1",
+        String(c.email || "").trim().toLowerCase(),
+      );
+
       return {
         ...c,
         category_name: cat?.name || "",
@@ -160,6 +218,9 @@ export const service = {
         adherence_pct: adherencePct,
         trailing_7d_pct: trailing7dPct,
         assessment,
+        paid_package: paidInfo?.selected_package || "",
+        paid_amount: Number(paidInfo?.amount || 0),
+        paid_at: paidInfo?.paid_at || "",
       };
     });
   },

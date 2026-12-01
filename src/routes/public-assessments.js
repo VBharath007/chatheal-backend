@@ -2,6 +2,7 @@ import { Router } from "express";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { repo } from "../repositories/portal.repository.js";
+import { service } from "../services/portal.service.js";
 import { admin, auth } from "../middleware/auth.js";
 import { ensure } from "../shared/errors.js";
 
@@ -106,6 +107,7 @@ publicAssessmentRoutes.post("/public/assessments/:id/pay", (req, res) => {
     "SELECT * FROM public_assessments WHERE id=?",
     req.params.id,
   );
+  service.enrollPaidAssessmentClient(updated);
   res.json(formatRow(updated));
 });
 
