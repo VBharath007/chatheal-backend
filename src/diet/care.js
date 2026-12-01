@@ -294,15 +294,15 @@ care.get("/workspace", (req, res) => {
       if (c.targets[k] == null) c.targets[k] = excelTargets[k];
     }
   }
-  if (!c && isAdmin) {
+  if (!c) {
     const autoRows = submittedReportRows(id, d, true);
-    if (autoRows.length) {
+    if (autoRows.length || excelTargets) {
       c = {
         version: 0,
         rows: autoRows.slice(0, 100),
         targets: { ...p.targets },
         note: "",
-        published: false,
+        published: autoRows.length > 0,
       };
     }
   }
