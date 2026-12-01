@@ -17,6 +17,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS slot_one_booking ON appointments(slot_id) WHER
 CREATE TABLE IF NOT EXISTS live_sessions(id TEXT PRIMARY KEY,title TEXT NOT NULL,starts_at TEXT NOT NULL,minutes INTEGER NOT NULL,client_id TEXT NOT NULL REFERENCES users(id),room TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS live_session_recipients(session_id TEXT NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,PRIMARY KEY(session_id,user_id));
 CREATE TABLE IF NOT EXISTS health_assessments(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,data TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS public_assessments(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT NOT NULL,data TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted','reviewed','paid')),owner_message TEXT NOT NULL DEFAULT '',recommended_package TEXT NOT NULL DEFAULT '',selected_package TEXT NOT NULL DEFAULT '',amount INTEGER NOT NULL DEFAULT 0,payment_ref TEXT NOT NULL DEFAULT '',paid_at TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS public_assessments_email ON public_assessments(email);
 CREATE INDEX IF NOT EXISTS logs_user_date ON food_logs(user_id,date);
 `);
 for (const col of [
