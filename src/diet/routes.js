@@ -131,7 +131,7 @@ diet.post('/food-scan', async (req,res,next) => {
     const gemRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`, {
      method: 'POST',
      headers: { 'Content-Type': 'application/json' },
-     signal: AbortSignal.timeout(30000),
+     signal: AbortSignal.timeout(45000),
      body: JSON.stringify({
       contents: [{
        parts: [
@@ -140,6 +140,7 @@ diet.post('/food-scan', async (req,res,next) => {
        ]
       }],
       generationConfig: {
+       thinkingConfig: { thinkingBudget: 0 },
        responseMimeType: 'application/json',
        responseSchema: {
         type: 'OBJECT',
