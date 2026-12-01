@@ -6,10 +6,17 @@ import { config } from "./configuration/index.js";
 import { routes } from "./routes/index.js";
 import { errorHandler } from "./middleware/errors.js";
 export const app = express();
+app.disable("x-powered-by");
 app.set("trust proxy", 1);
-app.use(helmet());
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+    hsts: { maxAge: 31536000, includeSubDomains: true },
+  }),
+);
 app.use(cors({ origin: config.origins, credentials: true }));
 app.use(express.json({ limit: "6mb" }));
+app.use(express.urlencoded({ extended: false, limit: "1mb" }));
 app.use("/api", rateLimit({ windowMs: 60000, limit: 250 }));
 app.use((req, res, next) => {
   if (

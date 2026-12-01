@@ -5,6 +5,7 @@ import { auth, admin, optionalSession } from "../middleware/auth.js";
 import { diet } from "../diet/routes.js";
 export const routes = Router();
 routes.post("/auth/login", rateLimit({ windowMs: 900000, limit: 20 }), c.login);
+routes.post("/auth/register", rateLimit({ windowMs: 900000, limit: 10 }), c.register);
 routes.get("/auth/session", (req, res) =>
   res.json({ user: optionalSession(req) }),
 );

@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { config } from "../configuration/index.js";
 mkdirSync(dirname(config.database), { recursive: true });
 export const db = new DatabaseSync(config.database);
-db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;");
+db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
 db.exec(`
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('admin','client')),goal INTEGER NOT NULL DEFAULT 2000,active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL);

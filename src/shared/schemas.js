@@ -17,8 +17,13 @@ const https = z.string().refine((s) => {
 }, "Use an HTTPS URL");
 export const schemas = {
   login: z.object({
-    email: z.email().transform((s) => s.toLowerCase()),
+    email: z.email().transform((s) => s.trim().toLowerCase()),
     password: z.string().min(1).max(200),
+  }),
+  register: z.object({
+    name: z.string().trim().min(2).max(100),
+    email: z.email().transform((s) => s.trim().toLowerCase()),
+    password: z.string().min(8).max(200),
   }),
   client: z.object({
     name: z.string().min(2).max(100),

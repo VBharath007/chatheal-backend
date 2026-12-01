@@ -3,6 +3,15 @@ import { rtcService } from "../services/rtc.service.js";
 import { repo } from "../repositories/portal.repository.js";
 import { schemas, date } from "../shared/schemas.js";
 import { config } from "../configuration/index.js";
+function sessionCookieOpts(maxAge = 86400000) {
+  return {
+    httpOnly: true,
+    sameSite: config.production ? "none" : "lax",
+    secure: config.production,
+    maxAge,
+    path: "/",
+  };
+}
 export const controller = {
   login: (req, res) => {
     const { user, token } = service.login(schemas.login.parse(req.body));
@@ -10,26 +19,19 @@ export const controller = {
       user.role === "admin"
         ? "chatheal_admin_session"
         : "chatheal_client_session";
-    const cookieOpts = {
-      httpOnly: true,
-      sameSite: config.production ? "none" : "lax",
-      secure: config.production,
-      maxAge: 86400000,
-      path: "/",
-    };
+    res.cookie(cookieName, token, sessionCookieOpts()).json(user);
+  },
+  register: (req, res) => {
+    const { user, token } = service.register(schemas.register.parse(req.body));
     res
-      .cookie(cookieName, token, cookieOpts)
+      .status(201)
+      .cookie("chatheal_client_session", token, sessionCookieOpts())
       .json(user);
   },
   logout: (req, res) => {
     repo.run("DELETE FROM sessions WHERE token=?", req.sessionToken);
     const portal = req.headers["x-portal"];
-    const clearOpts = {
-      httpOnly: true,
-      sameSite: config.production ? "none" : "lax",
-      secure: config.production,
-      path: "/",
-    };
+    const clearOpts = sessionCookieOpts(0);
     if (portal === "admin") {
       res.clearCookie("chatheal_admin_session", clearOpts).json({ ok: true });
     } else if (portal === "client") {

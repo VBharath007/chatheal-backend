@@ -3,23 +3,56 @@ import { repo, publicUser } from "../repositories/portal.repository.js";
 import { hashPassword, verifyPassword, tokenHash } from "../shared/password.js";
 import { ensure } from "../shared/errors.js";
 import { config } from "../configuration/index.js";
+function createSession(user) {
+  const token = randomBytes(32).toString("hex");
+  repo.run("DELETE FROM sessions WHERE expires<?", Date.now());
+  repo.run(
+    "INSERT INTO sessions VALUES (?,?,?)",
+    tokenHash(token),
+    user.id,
+    Date.now() + 86400000,
+  );
+  return { user: publicUser(user), token };
+}
+
 export const service = {
   login({ email, password }) {
-    const u = repo.one("SELECT * FROM users WHERE email=?", email);
+    const u = repo.one(
+      "SELECT * FROM users WHERE LOWER(email)=?",
+      email.trim().toLowerCase(),
+    );
     ensure(
       u && u.active && verifyPassword(password, u.password),
       401,
       "Email or password is incorrect.",
     );
-    const token = randomBytes(32).toString("hex");
-    repo.run("DELETE FROM sessions WHERE expires<?", Date.now());
-    repo.run(
-      "INSERT INTO sessions VALUES (?,?,?)",
-      tokenHash(token),
-      u.id,
-      Date.now() + 86400000,
+    return createSession(u);
+  },
+  register({ name, email, password }) {
+    const normalized = email.trim().toLowerCase();
+    const existing = repo.one(
+      "SELECT id FROM users WHERE LOWER(email)=?",
+      normalized,
     );
-    return { user: publicUser(u), token };
+    ensure(
+      !existing,
+      409,
+      "An account with this email already exists. Please sign in.",
+    );
+    const id = randomUUID();
+    const hashed = hashPassword(password);
+    repo.run(
+      "INSERT INTO users(id,name,email,password,role,goal,active) VALUES (?,?,?,?,?,?,?)",
+      id,
+      name.trim(),
+      normalized,
+      hashed,
+      "client",
+      2000,
+      1,
+    );
+    const u = repo.one("SELECT * FROM users WHERE id=?", id);
+    return createSession(u);
   },
   clients() {
     const day = new Date().toLocaleDateString("en-CA");
