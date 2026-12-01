@@ -6,6 +6,7 @@ import { config } from "./configuration/index.js";
 import { routes } from "./routes/index.js";
 import { errorHandler } from "./middleware/errors.js";
 export const app = express();
+app.set("trust proxy", 1);
 app.use(helmet());
 app.use(cors({ origin: config.origins, credentials: true }));
 app.use(express.json({ limit: "6mb" }));

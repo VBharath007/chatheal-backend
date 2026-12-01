@@ -10,28 +10,35 @@ export const controller = {
       user.role === "admin"
         ? "chatheal_admin_session"
         : "chatheal_client_session";
+    const cookieOpts = {
+      httpOnly: true,
+      sameSite: config.production ? "none" : "lax",
+      secure: config.production,
+      maxAge: 86400000,
+      path: "/",
+    };
     res
-      .cookie(cookieName, token, {
-        httpOnly: true,
-        sameSite: "lax",
-        secure: config.production,
-        maxAge: 86400000,
-        path: "/",
-      })
+      .cookie(cookieName, token, cookieOpts)
       .json(user);
   },
   logout: (req, res) => {
     repo.run("DELETE FROM sessions WHERE token=?", req.sessionToken);
     const portal = req.headers["x-portal"];
+    const clearOpts = {
+      httpOnly: true,
+      sameSite: config.production ? "none" : "lax",
+      secure: config.production,
+      path: "/",
+    };
     if (portal === "admin") {
-      res.clearCookie("chatheal_admin_session", { path: "/" }).json({ ok: true });
+      res.clearCookie("chatheal_admin_session", clearOpts).json({ ok: true });
     } else if (portal === "client") {
-      res.clearCookie("chatheal_client_session", { path: "/" }).json({ ok: true });
+      res.clearCookie("chatheal_client_session", clearOpts).json({ ok: true });
     } else {
       res
-        .clearCookie("chatheal_session", { path: "/" })
-        .clearCookie("chatheal_admin_session", { path: "/" })
-        .clearCookie("chatheal_client_session", { path: "/" })
+        .clearCookie("chatheal_session", clearOpts)
+        .clearCookie("chatheal_admin_session", clearOpts)
+        .clearCookie("chatheal_client_session", clearOpts)
         .json({ ok: true });
     }
   },
