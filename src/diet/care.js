@@ -153,13 +153,55 @@ export function weekNumber(joined, d) {
     ? null
     : Math.floor((Date.parse(d) - Date.parse(joined)) / 604800000) + 1;
 }
+function estimateMacros(food) {
+  const s = String(food || "").toLowerCase();
+  if (s.includes("pumpkin") || s.includes("pumkin")) return { calories: 45, protein: 1, fat: 0, carbs: 10, fiber: 2 };
+  if (s.includes("fenugreek") || s.includes("cumin 1tbs")) return { calories: 35, protein: 2, fat: 1, carbs: 5, fiber: 3 };
+  if (s.includes("seeds powder")) return { calories: 140, protein: 6, fat: 11, carbs: 5, fiber: 4 };
+  if (s.includes("egg") && s.includes("chia")) return { calories: 540, protein: 26, fat: 18, carbs: 64, fiber: 13 };
+  if (s.includes("chicken") && s.includes("millet")) return { calories: 610, protein: 36, fat: 14, carbs: 78, fiber: 12 };
+  if (s.includes("fish") && s.includes("millet")) return { calories: 580, protein: 34, fat: 12, carbs: 78, fiber: 12 };
+  if (s.includes("mutton") && s.includes("millet")) return { calories: 600, protein: 35, fat: 14, carbs: 78, fiber: 12 };
+  if ((s.includes("soya") || s.includes("soyachunks")) && s.includes("millet")) return { calories: 590, protein: 42, fat: 8, carbs: 82, fiber: 14 };
+  if (s.includes("dosai")) return { calories: 290, protein: 12, fat: 5, carbs: 48, fiber: 8 };
+  if (s.includes("black channa")) return { calories: 340, protein: 18, fat: 11, carbs: 42, fiber: 10 };
+  if (s.includes("adai")) return { calories: 345, protein: 15, fat: 9, carbs: 50, fiber: 9 };
+  if (s.includes("cutlet")) return { calories: 350, protein: 17, fat: 11, carbs: 44, fiber: 9 };
+  if (s.includes("rajma")) return { calories: 280, protein: 13, fat: 4, carbs: 46, fiber: 10 };
+  if (s.includes("amla water") || s.includes("liters")) return { calories: 30, protein: 1, fat: 0, carbs: 6, fiber: 2 };
+  return { calories: 220, protein: 9, fat: 6, carbs: 30, fiber: 5 };
+}
+function planTargetsForDate(id, d) {
+  const dayIdx = (new Date(d + "T00:00:00Z").getUTCDay() + 6) % 7;
+  const plans = repo.all(
+    "SELECT p.items FROM diet_plans p JOIN diet_recipients r ON r.plan_id=p.id WHERE r.user_id=? AND p.status='published' AND p.week<=? AND date(p.week,'+6 days')>=?",
+    id,
+    d,
+    d,
+  );
+  if (!plans.length) return null;
+  const sum = { calories: 0, protein: 0, fat: 0, carbs: 0, fiber: 0 };
+  let count = 0;
+  for (const p of plans) {
+    const items = JSON.parse(p.items || "[]").filter(
+      (i) => i.day === undefined || Number(i.day) === dayIdx,
+    );
+    for (const i of items) {
+      const m = estimateMacros(`${i.food || ""} ${i.planned || ""}`);
+      for (const k of keys) sum[k] += m[k] || 0;
+      count++;
+    }
+  }
+  return count ? sum : null;
+}
 export function totals(rows) {
   return Object.fromEntries(
     keys.map((k) => [
       k,
-      rows.length && rows.every((r) => r[k] != null)
-        ? Math.round(rows.reduce((n, r) => n + r[k] * r.servings, 0) * 100) /
-          100
+      rows.length && rows.some((r) => r[k] != null)
+        ? Math.round(
+            rows.reduce((n, r) => n + (r[k] ?? 0) * r.servings, 0) * 100,
+          ) / 100
         : null,
     ]),
   );
@@ -193,9 +235,9 @@ function wellness(id, d) {
         custom: {},
       };
 }
-function submittedReportRows(id, d) {
+function submittedReportRows(id, d, includeDrafts = false) {
   const reports = repo.all(
-    "SELECT r.entries,r.extras,p.items FROM diet_reports r JOIN diet_plans p ON p.id=r.plan_id WHERE r.user_id=? AND r.date=? AND r.submitted_at IS NOT NULL",
+    `SELECT r.entries,r.extras,p.items FROM diet_reports r JOIN diet_plans p ON p.id=r.plan_id WHERE r.user_id=? AND r.date=? ${includeDrafts ? "" : "AND r.submitted_at IS NOT NULL"}`,
     id,
     d,
   );
@@ -205,6 +247,10 @@ function submittedReportRows(id, d) {
     for (const e of JSON.parse(r.entries)) {
       if (e.status === "skipped") continue;
       const item = items.find((i) => i.id === e.id);
+      const est =
+        e.status === "planned"
+          ? estimateMacros(`${item?.food || ""} ${item?.planned || ""}`)
+          : null;
       rows.push({
         id: randomUUID(),
         food:
@@ -214,7 +260,9 @@ function submittedReportRows(id, d) {
         portion:
           e.quantity != null ? `${e.quantity} ${e.unit}` : item?.planned || "",
         servings: 1,
-        ...Object.fromEntries(keys.map((k) => [k, e[k] ?? null])),
+        ...Object.fromEntries(
+          keys.map((k) => [k, e[k] != null ? e[k] : (est?.[k] ?? null)]),
+        ),
       });
     }
     for (const e of JSON.parse(r.extras))
@@ -234,9 +282,20 @@ care.get("/workspace", (req, res) => {
     p = profile(id),
     isAdmin = req.user.role === "admin";
   if (!isAdmin) delete p.private_notes;
+  const excelTargets = planTargetsForDate(id, d);
+  if (excelTargets) {
+    for (const k of keys) {
+      if (p.targets[k] == null) p.targets[k] = excelTargets[k];
+    }
+  }
   let c = chart(id, d, isAdmin);
+  if (c && excelTargets) {
+    for (const k of keys) {
+      if (c.targets[k] == null) c.targets[k] = excelTargets[k];
+    }
+  }
   if (!c && isAdmin) {
-    const autoRows = submittedReportRows(id, d);
+    const autoRows = submittedReportRows(id, d, true);
     if (autoRows.length) {
       c = {
         version: 0,
