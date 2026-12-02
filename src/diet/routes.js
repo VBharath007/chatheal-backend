@@ -10,6 +10,7 @@ import { admin } from '../middleware/auth.js';
 import { ensure } from '../shared/errors.js';
 import { date } from '../shared/schemas.js';
 import { scanFoodWithNutriScan, lookupFoodWithNutriScan } from './nutriscan.js';
+import { ensureBuiltInDietCategories, syncAllUnassignedDietMembers } from './categories.js';
 export const diet = Router();
 export const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 export const todayIST = () => new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata'}).format(new Date());
@@ -37,9 +38,9 @@ async function workbookResponse(res, rows, filename) {
 }
 diet.use((req,res,next)=>{res.set('Cache-Control','no-store');next();});
 diet.use('/care',care);
-diet.get('/categories',admin,(req,res)=>res.json(repo.all('SELECT c.*,COUNT(m.user_id) member_count FROM diet_categories c LEFT JOIN diet_members m ON m.category_id=c.id GROUP BY c.id ORDER BY c.name')));
+diet.get('/categories',admin,(req,res)=>{ensureBuiltInDietCategories();res.json(repo.all('SELECT c.*,COUNT(m.user_id) member_count FROM diet_categories c LEFT JOIN diet_members m ON m.category_id=c.id GROUP BY c.id ORDER BY c.name'));});
 diet.post('/categories',admin,(req,res)=>{const {name}=z.object({name:z.string().trim().min(1).max(80)}).parse(req.body); const id=randomUUID();repo.run('INSERT INTO diet_categories VALUES (?,?)',id,name);res.status(201).json({id,name});});
-diet.get('/members',admin,(req,res)=>res.json(repo.all("SELECT u.id,u.name,u.email,u.active,m.category_id FROM users u LEFT JOIN diet_members m ON m.user_id=u.id WHERE u.role='client' ORDER BY u.name")));
+diet.get('/members',admin,(req,res)=>{syncAllUnassignedDietMembers();res.json(repo.all("SELECT u.id,u.name,u.email,u.active,m.category_id FROM users u LEFT JOIN diet_members m ON m.user_id=u.id WHERE u.role='client' ORDER BY u.name"));});
 diet.put('/members/:id',admin,(req,res)=>{const {category_id}=z.object({category_id:z.string().nullable()}).parse(req.body);ensure(repo.one("SELECT id FROM users WHERE id=? AND role='client'",req.params.id),404,'Client not found');if(category_id){ensure(repo.one('SELECT id FROM diet_categories WHERE id=?',category_id),404,'Category not found');repo.run('INSERT INTO diet_members VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET category_id=excluded.category_id',req.params.id,category_id);}else repo.run('DELETE FROM diet_members WHERE user_id=?',req.params.id);res.json({ok:true});});
 diet.post('/import',admin,async(req,res)=>{
  const {base64}=z.object({base64:z.string().min(1).max(5600000)}).parse(req.body);

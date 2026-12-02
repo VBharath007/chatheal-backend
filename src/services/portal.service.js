@@ -3,6 +3,7 @@ import { repo, publicUser } from "../repositories/portal.repository.js";
 import { hashPassword, verifyPassword, tokenHash } from "../shared/password.js";
 import { ensure } from "../shared/errors.js";
 import { config } from "../configuration/index.js";
+import { autoAssignMemberFromAssessment } from "../diet/categories.js";
 function createSession(user) {
   const token = randomBytes(32).toString("hex");
   repo.run("DELETE FROM sessions WHERE expires<?", Date.now());
@@ -73,6 +74,9 @@ export const service = {
         pubAssess.data,
         pubAssess.updated_at || new Date().toISOString(),
       );
+      try {
+        autoAssignMemberFromAssessment(id, pubAssess.data, false);
+      } catch {}
     }
     const u = repo.one("SELECT * FROM users WHERE id=?", id);
     return createSession(u);
@@ -152,6 +156,9 @@ export const service = {
         now,
       );
     }
+    try {
+      autoAssignMemberFromAssessment(u.id, row.data, false);
+    } catch {}
     return u;
   },
   clients() {
@@ -318,6 +325,9 @@ export const service = {
           now,
         );
       }
+    } catch {}
+    try {
+      autoAssignMemberFromAssessment(user.id, payload, true);
     } catch {}
     return { ...payload, updated_at: now };
   },

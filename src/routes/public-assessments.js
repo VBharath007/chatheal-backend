@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { repo } from "../repositories/portal.repository.js";
 import { service } from "../services/portal.service.js";
+import { autoAssignMemberFromAssessment } from "../diet/categories.js";
 import { admin, auth } from "../middleware/auth.js";
 import { ensure } from "../shared/errors.js";
 
@@ -161,6 +162,9 @@ publicAssessmentRoutes.post("/assessments/link-email", auth, (req, res) => {
     JSON.stringify(merged),
     now,
   );
+  try {
+    autoAssignMemberFromAssessment(req.user.id, merged, false);
+  } catch {}
   const updated = repo.one("SELECT * FROM public_assessments WHERE id=?", row.id);
   res.json({ assessment: merged, status: formatRow(updated) });
 });
