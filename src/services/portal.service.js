@@ -282,7 +282,9 @@ export const service = {
     );
     if (row?.data) {
       try {
-        return { ...JSON.parse(row.data), updated_at: row.updated_at };
+        const parsed = JSON.parse(row.data);
+        delete parsed.planOptions;
+        return { ...parsed, updated_at: row.updated_at };
       } catch {
         return null;
       }
@@ -300,7 +302,9 @@ export const service = {
         );
     if (pub?.data) {
       try {
-        return { ...JSON.parse(pub.data), updated_at: pub.updated_at };
+        const parsed = JSON.parse(pub.data);
+        delete parsed.planOptions;
+        return { ...parsed, updated_at: pub.updated_at };
       } catch {
         return null;
       }
@@ -309,7 +313,8 @@ export const service = {
   },
   saveAssessment(user, data) {
     const now = new Date().toISOString();
-    const payload = { ...data, submittedAt: data?.submittedAt || now };
+    const { planOptions: _removedPlanOptions, ...cleanData } = data || {};
+    const payload = { ...cleanData, submittedAt: cleanData?.submittedAt || now };
     repo.run(
       "INSERT INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
       user.id,
