@@ -38,6 +38,10 @@ if (workerCount > 1 && cluster.isPrimary) {
   });
 } else {
   const { app } = await import("./app.js");
+  const { startGarbageCollector } = await import("./services/gc.service.js");
+  if (!cluster.worker || cluster.worker.id === 1) {
+    startGarbageCollector(60 * 1000);
+  }
   app.listen(config.port, () =>
     console.log(`ChatHeal API worker ${process.pid} on port ${config.port}`),
   );

@@ -5,6 +5,7 @@ import { ensure } from "../shared/errors.js";
 import { config } from "../configuration/index.js";
 import { autoAssignMemberFromAssessment } from "../diet/categories.js";
 import { computeRuleBasedPlan } from "../diet/plan-recommender.js";
+import { runGarbageCollection } from "./gc.service.js";
 
 function withPlanRecommendation(parsed) {
   if (!parsed || typeof parsed !== "object") return parsed;
@@ -519,12 +520,14 @@ export const service = {
     );
   },
   slots() {
+    runGarbageCollection();
     return repo.all(
       "SELECT s.* FROM slots s WHERE s.starts_at>? AND NOT EXISTS(SELECT 1 FROM appointments a WHERE a.slot_id=s.id AND a.status='confirmed') ORDER BY starts_at",
       new Date().toISOString(),
     );
   },
   createSlot(d) {
+    runGarbageCollection();
     ensure(Date.parse(d.starts_at) > Date.now(), 400, "Choose a future time");
     const end = Date.parse(d.starts_at) + d.minutes * 60000;
     ensure(
@@ -544,6 +547,7 @@ export const service = {
     return { id };
   },
   appointments(u) {
+    runGarbageCollection();
     return repo.all(
       "SELECT a.*,s.starts_at,s.minutes,u.name FROM appointments a JOIN slots s ON s.id=a.slot_id JOIN users u ON u.id=a.user_id" +
         (u.role === "admin" ? "" : " WHERE a.user_id=?") +
@@ -614,6 +618,7 @@ export const service = {
     return { ok: true };
   },
   live(u) {
+    runGarbageCollection();
     if (u.role === "admin") {
       return repo.all(
         `SELECT s.id,s.title,s.starts_at,s.minutes,s.client_id,s.room,s.category_id,s.category_name,s.meeting_url,
@@ -726,9 +731,11 @@ export const service = {
       return { url: s.meeting_url, external: true };
     }
     const start = Date.parse(s.starts_at);
+    const end = start + s.minutes * 60000;
     if (u.role !== "admin") {
+      ensure(Date.now() <= end, 400, "This live session has already ended");
       ensure(
-        Date.now() >= start - 600000 && Date.now() <= start + s.minutes * 60000,
+        Date.now() >= start - 600000,
         400,
         "Join opens 10 minutes before the session",
       );
