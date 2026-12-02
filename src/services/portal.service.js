@@ -35,12 +35,18 @@ export const service = {
       "SELECT id, password FROM users WHERE LOWER(email)=?",
       normalized,
     );
+    const hasPaidAssessment = Boolean(
+      repo.one(
+        "SELECT 1 AS ok FROM public_assessments WHERE LOWER(email)=? AND status='paid' LIMIT 1",
+        normalized,
+      ),
+    );
     const hashed = hashPassword(password);
     let id;
     if (existing && String(existing.password || "").startsWith("PENDING:")) {
       id = existing.id;
       repo.run(
-        "UPDATE users SET name=?, password=?, active=1 WHERE id=?",
+        "UPDATE users SET name=?, password=?, active=1, enrolled=1 WHERE id=?",
         name.trim(),
         hashed,
         id,
@@ -53,7 +59,7 @@ export const service = {
       );
       id = randomUUID();
       repo.run(
-        "INSERT INTO users(id,name,email,password,role,goal,active) VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO users(id,name,email,password,role,goal,active,enrolled) VALUES (?,?,?,?,?,?,?,?)",
         id,
         name.trim(),
         normalized,
@@ -61,6 +67,7 @@ export const service = {
         "client",
         2000,
         1,
+        hasPaidAssessment ? 1 : 0,
       );
     }
     const pubAssess = repo.one(
@@ -131,7 +138,7 @@ export const service = {
       const id = randomUUID();
       const tempPass = randomBytes(16).toString("hex");
       repo.run(
-        "INSERT INTO users(id,name,email,password,role,goal,active) VALUES (?,?,?,?,?,?,?)",
+        "INSERT INTO users(id,name,email,password,role,goal,active,enrolled) VALUES (?,?,?,?,?,?,?,?)",
         id,
         name,
         email,
@@ -139,26 +146,39 @@ export const service = {
         "client",
         2000,
         1,
+        1,
       );
       u = { id, email };
+    } else {
+      repo.run("UPDATE users SET enrolled=1 WHERE id=?", u.id);
     }
-    const hasAssess = repo.one(
-      "SELECT user_id FROM health_assessments WHERE user_id=?",
-      u.id,
-    );
-    if (!hasAssess && row.data) {
-      const dataStr =
-        typeof row.data === "string" ? row.data : JSON.stringify(row.data);
-      repo.run(
-        "INSERT OR IGNORE INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?)",
-        u.id,
-        dataStr,
-        now,
+    const targetIds = [u.id];
+    if (row.linked_user_id && row.linked_user_id !== u.id) {
+      const linked = repo.one("SELECT id FROM users WHERE id=?", row.linked_user_id);
+      if (linked) {
+        repo.run("UPDATE users SET enrolled=1 WHERE id=?", linked.id);
+        targetIds.push(linked.id);
+      }
+    }
+    for (const tid of targetIds) {
+      const hasAssess = repo.one(
+        "SELECT user_id FROM health_assessments WHERE user_id=?",
+        tid,
       );
+      if (!hasAssess && row.data) {
+        const dataStr =
+          typeof row.data === "string" ? row.data : JSON.stringify(row.data);
+        repo.run(
+          "INSERT OR IGNORE INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?)",
+          tid,
+          dataStr,
+          now,
+        );
+      }
+      try {
+        autoAssignMemberFromAssessment(tid, row.data, false);
+      } catch {}
     }
-    try {
-      autoAssignMemberFromAssessment(u.id, row.data, false);
-    } catch {}
     return u;
   },
   clients() {
@@ -175,7 +195,7 @@ export const service = {
       "en-CA",
     );
     const list = repo.all(
-      "SELECT id,name,email,role,goal,active FROM users WHERE role=?",
+      "SELECT id,name,email,role,goal,active FROM users WHERE role=? AND enrolled=1",
       "client",
     );
     return list.map((c) => {
@@ -306,21 +326,23 @@ export const service = {
       );
       if (existingPub) {
         repo.run(
-          "UPDATE public_assessments SET name=?, phone=?, data=?, updated_at=? WHERE id=?",
+          "UPDATE public_assessments SET name=?, phone=?, data=?, linked_user_id=COALESCE(NULLIF(linked_user_id,''), ?), updated_at=? WHERE id=?",
           name,
           phone,
           JSON.stringify({ ...payload, email }),
+          user.id,
           now,
           existingPub.id,
         );
       } else if (email) {
         repo.run(
-          "INSERT INTO public_assessments(id,name,email,phone,data,status,created_at,updated_at) VALUES (?,?,?,?,?,'submitted',?,?)",
+          "INSERT INTO public_assessments(id,name,email,phone,data,status,linked_user_id,created_at,updated_at) VALUES (?,?,?,?,?,'submitted',?,?,?)",
           randomUUID(),
           name,
           email,
           phone,
           JSON.stringify({ ...payload, email }),
+          user.id,
           now,
           now,
         );
@@ -588,18 +610,18 @@ export const service = {
 
     if (isCategory) {
       if (d.category_id && !d.category_id.startsWith("health:") && d.category_id !== "all") {
-        // Diet Studio category -> all active members in this category
+        // Diet Studio category -> all active enrolled members in this category
         recipientIds = repo
           .all(
-            "SELECT u.id FROM users u JOIN diet_members m ON m.user_id=u.id WHERE m.category_id=? AND u.active=1",
+            "SELECT u.id FROM users u JOIN diet_members m ON m.user_id=u.id WHERE m.category_id=? AND u.active=1 AND u.enrolled=1",
             d.category_id,
           )
           .map((x) => x.id);
       }
       if (!recipientIds.length) {
-        // Health condition category or All Active Clients -> include all active clients
+        // Health condition category or All Active Clients -> include all active enrolled clients
         recipientIds = repo
-          .all("SELECT id FROM users WHERE role='client' AND active=1")
+          .all("SELECT id FROM users WHERE role='client' AND active=1 AND enrolled=1")
           .map((x) => x.id);
       }
       primaryClientId =
@@ -609,7 +631,7 @@ export const service = {
     } else {
       ensure(
         repo.one(
-          "SELECT id FROM users WHERE id=? AND role='client' AND active=1",
+          "SELECT id FROM users WHERE id=? AND role='client' AND active=1 AND enrolled=1",
           d.client_id,
         ),
         400,

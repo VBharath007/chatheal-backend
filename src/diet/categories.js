@@ -164,7 +164,7 @@ export function autoAssignMemberFromAssessment(userId, assessmentData = null, ov
 export function syncAllUnassignedDietMembers() {
   ensureBuiltInDietCategories();
   const unassigned = repo.all(
-    "SELECT u.id FROM users u LEFT JOIN diet_members m ON m.user_id=u.id WHERE u.role='client' AND m.category_id IS NULL",
+    "SELECT u.id FROM users u LEFT JOIN diet_members m ON m.user_id=u.id WHERE u.role='client' AND u.enrolled=1 AND m.category_id IS NULL",
   );
   for (const u of unassigned) {
     autoAssignMemberFromAssessment(u.id, null, false);

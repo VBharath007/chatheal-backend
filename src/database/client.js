@@ -5,7 +5,7 @@ ensureDatabaseStorage();
 export const db = new DatabaseSync(config.database);
 db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
 db.exec(`
-CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('admin','client')),goal INTEGER NOT NULL DEFAULT 2000,active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,name TEXT NOT NULL,email TEXT UNIQUE NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('admin','client')),goal INTEGER NOT NULL DEFAULT 2000,active INTEGER NOT NULL DEFAULT 1,enrolled INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS content(id TEXT PRIMARY KEY,title TEXT NOT NULL,category TEXT NOT NULL,description TEXT NOT NULL,ingredients TEXT NOT NULL DEFAULT '',instructions TEXT NOT NULL DEFAULT '',duration INTEGER NOT NULL DEFAULT 10,calories INTEGER NOT NULL DEFAULT 0,image TEXT NOT NULL,video_url TEXT NOT NULL DEFAULT '',published INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS foods(id TEXT PRIMARY KEY,name TEXT NOT NULL,calories REAL NOT NULL,protein REAL NOT NULL,carbs REAL NOT NULL,fat REAL NOT NULL,source TEXT NOT NULL DEFAULT 'Illustrative seed');
@@ -29,4 +29,25 @@ for (const col of [
   try {
     db.exec(col);
   } catch {}
+}
+
+const hasEnrolledCol = db
+  .prepare("SELECT 1 AS ok FROM pragma_table_info('users') WHERE name='enrolled'")
+  .get();
+if (!hasEnrolledCol) {
+  db.exec("ALTER TABLE users ADD COLUMN enrolled INTEGER NOT NULL DEFAULT 1");
+  db.exec(`
+    UPDATE users SET enrolled=0
+    WHERE role='client'
+      AND id NOT IN ('client', 'client2')
+      AND EXISTS (
+        SELECT 1 FROM public_assessments pa
+        WHERE LOWER(pa.email)=LOWER(users.email) OR pa.linked_user_id=users.id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM public_assessments pa2
+        WHERE (LOWER(pa2.email)=LOWER(users.email) OR pa2.linked_user_id=users.id)
+          AND pa2.status='paid'
+      )
+  `);
 }

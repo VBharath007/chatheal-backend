@@ -163,6 +163,9 @@ publicAssessmentRoutes.post("/assessments/link-email", auth, (req, res) => {
     now,
   );
   try {
+    if (row.status === "paid") {
+      repo.run("UPDATE users SET enrolled=1 WHERE id=?", req.user.id);
+    }
     autoAssignMemberFromAssessment(req.user.id, merged, false);
   } catch {}
   const updated = repo.one("SELECT * FROM public_assessments WHERE id=?", row.id);

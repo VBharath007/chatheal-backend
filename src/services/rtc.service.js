@@ -59,7 +59,7 @@ export const rtcService = {
       }
       if (!expectedClients.length) {
         expectedClients = repo.all(
-          "SELECT id, name, email FROM users WHERE role='client' AND active=1 ORDER BY name",
+          "SELECT id, name, email FROM users WHERE role='client' AND active=1 AND enrolled=1 ORDER BY name",
         );
       }
     }
