@@ -9,7 +9,7 @@ import { repo } from '../repositories/portal.repository.js';
 import { admin } from '../middleware/auth.js';
 import { ensure } from '../shared/errors.js';
 import { date } from '../shared/schemas.js';
-import { scanFoodWithNutriScan, lookupFoodWithNutriScan } from './nutriscan.js';
+import { scanFoodWithNutriScan, lookupFoodWithNutriScan, isNutriScanAvailable } from './nutriscan.js';
 import { ensureBuiltInDietCategories, syncAllUnassignedDietMembers } from './categories.js';
 export const diet = Router();
 export const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
@@ -126,97 +126,112 @@ diet.post('/food-scan', async (req,res,next) => {
    disclaimer
   });
 
+  let visionFailure = '';
   if (process.env.GEMINI_API_KEY) {
-   try {
-    const model = process.env.GEMINI_VISION_MODEL || 'gemini-2.5-flash';
-    const gemRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`, {
-     method: 'POST',
-     headers: { 'Content-Type': 'application/json' },
-     signal: AbortSignal.timeout(45000),
-     body: JSON.stringify({
-      contents: [{
-       parts: [
-        { text: 'Identify all visible foods (including South Indian & North Indian dishes such as idli, dosa, sambar, pongal, chapati, biryani, curries, juices) in this photo and estimate total portionGrams, calories (kcal), protein (g), carbs (g), fat (g), fiber (g). Reply ONLY with JSON matching: {"isFood":boolean,"foodName":string,"portionGrams":number,"calories":number,"protein":number,"carbs":number,"fat":number,"fiber":number,"confidence":number,"assumptions":string[]}' },
-        { inline_data: { mime_type: mime[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : mime[1].toLowerCase(), data: encoded } }
-       ]
-      }],
-      generationConfig: {
-       thinkingConfig: { thinkingBudget: 0 },
-       responseMimeType: 'application/json',
-       responseSchema: {
-        type: 'OBJECT',
-        properties: {
-         isFood: { type: 'BOOLEAN' },
-         foodName: { type: 'STRING' },
-         portionGrams: { type: 'NUMBER' },
-         calories: { type: 'NUMBER' },
-         protein: { type: 'NUMBER' },
-         carbs: { type: 'NUMBER' },
-         fat: { type: 'NUMBER' },
-         fiber: { type: 'NUMBER' },
-         confidence: { type: 'NUMBER' },
-         assumptions: { type: 'ARRAY', items: { type: 'STRING' } }
-        },
-        required: ['isFood','foodName','portionGrams','calories','protein','carbs','fat','fiber','confidence','assumptions']
+   const mimeType = mime[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : mime[1].toLowerCase();
+   const models = [...new Set([process.env.GEMINI_VISION_MODEL, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+   for (const model of models) {
+    try {
+     const gemRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(process.env.GEMINI_API_KEY)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(25000),
+      body: JSON.stringify({
+       contents: [{
+        parts: [
+         { text: 'Identify all visible foods (including South Indian & North Indian dishes such as idli, dosa, sambar, pongal, chapati, biryani, curries, juices) in this photo and estimate total portionGrams, calories (kcal), protein (g), carbs (g), fat (g), fiber (g). Reply ONLY with JSON matching: {"isFood":boolean,"foodName":string,"portionGrams":number,"calories":number,"protein":number,"carbs":number,"fat":number,"fiber":number,"confidence":number,"assumptions":string[]}' },
+         { inline_data: { mime_type: mimeType, data: encoded } }
+        ]
+       }],
+       generationConfig: {
+        thinkingConfig: { thinkingBudget: 0 },
+        responseMimeType: 'application/json',
+        responseSchema: {
+         type: 'OBJECT',
+         properties: {
+          isFood: { type: 'BOOLEAN' },
+          foodName: { type: 'STRING' },
+          portionGrams: { type: 'NUMBER' },
+          calories: { type: 'NUMBER' },
+          protein: { type: 'NUMBER' },
+          carbs: { type: 'NUMBER' },
+          fat: { type: 'NUMBER' },
+          fiber: { type: 'NUMBER' },
+          confidence: { type: 'NUMBER' },
+          assumptions: { type: 'ARRAY', items: { type: 'STRING' } }
+         },
+         required: ['isFood','foodName','portionGrams','calories','protein','carbs','fat','fiber','confidence','assumptions']
+        }
        }
-      }
-     })
-    });
-    const gemJson = await gemRes.json().catch(() => ({}));
-    const gemText = gemJson?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (gemRes.ok && gemText) {
-     let parsed = JSON.parse(gemText);
-     if (Array.isArray(parsed)) {
-      const items = parsed.filter(Boolean);
-      parsed = items.length ? {
-       isFood: true,
-       foodName: items.map(x => x.foodName || x.food || x.name).filter(Boolean).join(', ') || 'Identified food',
-       portionGrams: items.reduce((s, x) => s + safeNumber(x.portionGrams), 0),
-       calories: items.reduce((s, x) => s + safeNumber(x.calories), 0),
-       protein: items.reduce((s, x) => s + safeNumber(x.protein), 0),
-       carbs: items.reduce((s, x) => s + safeNumber(x.carbs), 0),
-       fat: items.reduce((s, x) => s + safeNumber(x.fat), 0),
-       fiber: items.reduce((s, x) => s + safeNumber(x.fiber), 0),
-       confidence: 0.85,
-       assumptions: []
-      } : { isFood: false };
-     }
-     ensure(parsed.isFood !== false, 422, 'No food was detected. Please upload a clear food photo.');
-     res.set('Cache-Control', 'no-store');
-     return res.json({
-      success: true,
-      data: formatResult(parsed, 'Gemini Vision AI estimate. Please review portion and nutrition before saving.')
+      })
      });
+     const gemJson = await gemRes.json().catch(() => ({}));
+     const partsText = (gemJson?.candidates?.[0]?.content?.parts || [])
+      .filter((p) => p?.text && !p?.thought)
+      .map((p) => p.text)
+      .join('\n')
+      .replace(/^```(?:json)?\s*|\s*```$/gi, '')
+      .trim();
+     if (gemRes.ok && partsText) {
+      let parsed = JSON.parse(partsText);
+      if (Array.isArray(parsed)) {
+       const items = parsed.filter(Boolean);
+       parsed = items.length ? {
+        isFood: true,
+        foodName: items.map(x => x.foodName || x.food || x.name).filter(Boolean).join(', ') || 'Identified food',
+        portionGrams: items.reduce((s, x) => s + safeNumber(x.portionGrams), 0),
+        calories: items.reduce((s, x) => s + safeNumber(x.calories), 0),
+        protein: items.reduce((s, x) => s + safeNumber(x.protein), 0),
+        carbs: items.reduce((s, x) => s + safeNumber(x.carbs), 0),
+        fat: items.reduce((s, x) => s + safeNumber(x.fat), 0),
+        fiber: items.reduce((s, x) => s + safeNumber(x.fiber), 0),
+        confidence: 0.85,
+        assumptions: []
+       } : { isFood: false };
+      }
+      ensure(parsed.isFood !== false, 422, 'No food was detected. Please upload a clear food photo.');
+      res.set('Cache-Control', 'no-store');
+      return res.json({
+       success: true,
+       data: formatResult(parsed, 'Gemini Vision AI estimate. Please review portion and nutrition before saving.')
+      });
+     }
+     visionFailure = gemJson?.error?.message || `Gemini HTTP ${gemRes.status}`;
+     console.error(`Gemini food scan (${model}) failed:`, visionFailure);
+     if (gemRes.status === 400 || gemRes.status === 401 || gemRes.status === 403) break;
+    } catch (gemErr) {
+     if (gemErr?.status === 422) throw gemErr;
+     visionFailure = gemErr?.message || 'Gemini request failed';
+     console.error(`Gemini food scan (${model}) error:`, visionFailure);
     }
-    console.error('Gemini food scan failed:', gemJson?.error?.message || gemRes.status);
-   } catch (gemErr) {
-    if (gemErr?.status === 422) throw gemErr;
-    console.error('Gemini food scan error:', gemErr?.message || gemErr);
    }
   }
 
-  let nutriError = null;
   let nutriNoFood = false;
-  try {
-   const nutri = await scanFoodWithNutriScan(image);
-   if (nutri?.isFood) {
-    res.set('Cache-Control','no-store');
-    return res.json({
-     success: true,
-     data: formatResult(nutri, 'NutriScan local estimate only. Portion size and nutrition may differ from the actual recipe. Please review before saving.')
-    });
+  if (isNutriScanAvailable()) {
+   try {
+    const nutri = await scanFoodWithNutriScan(image);
+    if (nutri?.isFood) {
+     res.set('Cache-Control','no-store');
+     return res.json({
+      success: true,
+      data: formatResult(nutri, 'NutriScan local estimate only. Portion size and nutrition may differ from the actual recipe. Please review before saving.')
+     });
+    }
+    nutriNoFood = true;
+   } catch (err) {
+    console.error('NutriScan food scan failed:', err?.message || err);
    }
-   nutriNoFood = true;
-  } catch (err) {
-   nutriError = err;
-   console.error('NutriScan food scan failed:', err?.message || err);
   }
 
   if (!process.env.OPENAI_API_KEY) {
    if (nutriNoFood) {
     return res.status(422).json({ error: 'No food was detected. Please upload a clear food photo.' });
    }
-   return res.status(502).json({ error: nutriError?.message || 'Food analysis is temporarily unavailable. Please try again.' });
+   const hint = !process.env.GEMINI_API_KEY
+    ? 'AI food image scanner requires GEMINI_API_KEY on the backend server. Please configure GEMINI_API_KEY in Railway Variables (or use Lookup Nutrition / manual entry below).'
+    : `AI food image scanner failed (${visionFailure || 'provider unavailable'}). Please try another photo or enter nutrition manually.`;
+   return res.status(503).json({ error: hint });
   }
 
   const aiResponse = await fetch('https://api.openai.com/v1/responses', {
@@ -225,7 +240,7 @@ diet.post('/food-scan', async (req,res,next) => {
     'Authorization': `Bearer ${process.env.OPENAI_API_KEY}`,
     'Content-Type': 'application/json'
    },
-   signal: AbortSignal.timeout(50000),
+   signal: AbortSignal.timeout(25000),
    body: JSON.stringify({
     model: process.env.OPENAI_VISION_MODEL || 'gpt-4.1-mini',
     store: false,
