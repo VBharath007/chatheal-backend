@@ -1,8 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
 import { config } from "../configuration/index.js";
-mkdirSync(dirname(config.database), { recursive: true });
+import { ensureDatabaseStorage } from "./bootstrap.js";
+ensureDatabaseStorage();
 export const db = new DatabaseSync(config.database);
 db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
 db.exec(`

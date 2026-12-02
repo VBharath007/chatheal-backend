@@ -41,6 +41,11 @@ app.use((req, res, next) => {
     return res.status(403).json({ error: "Origin not allowed" });
   next();
 });
-app.get("/health", (req, res) => res.json({ status: "ok" }));
+app.get("/health", (req, res) =>
+  res.json({
+    status: "ok",
+    storage: config.isPersistentStorage ? "persistent" : "ephemeral",
+  }),
+);
 app.use("/api", routes);
 app.use(errorHandler);
