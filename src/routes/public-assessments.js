@@ -4,6 +4,7 @@ import { z } from "zod";
 import { repo } from "../repositories/portal.repository.js";
 import { service } from "../services/portal.service.js";
 import { autoAssignMemberFromAssessment } from "../diet/categories.js";
+import { recommendAssessmentPlan } from "../diet/plan-recommender.js";
 import { admin, auth } from "../middleware/auth.js";
 import { ensure } from "../shared/errors.js";
 
@@ -51,23 +52,46 @@ function formatRow(row) {
 
 export const publicAssessmentRoutes = Router();
 
-publicAssessmentRoutes.post("/public/assessments", (req, res) => {
-  const body = submitSchema.parse(req.body);
-  const id = randomUUID();
-  const now = new Date().toISOString();
-  repo.run(
-    `INSERT INTO public_assessments(id,name,email,phone,data,status,created_at,updated_at)
-     VALUES (?,?,?,?,?,'submitted',?,?)`,
-    id,
-    body.name,
-    body.email,
-    body.phone,
-    JSON.stringify({ ...body.data, email: body.email }),
-    now,
-    now,
-  );
-  const row = repo.one("SELECT * FROM public_assessments WHERE id=?", id);
-  res.status(201).json(formatRow(row));
+publicAssessmentRoutes.post("/public/recommend-plan", async (req, res, next) => {
+  try {
+    const rec = await recommendAssessmentPlan(req.body || {});
+    res.json(rec);
+  } catch (err) {
+    next(err);
+  }
+});
+
+publicAssessmentRoutes.post("/public/assessments", async (req, res, next) => {
+  try {
+    const body = submitSchema.parse(req.body);
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const rec = await recommendAssessmentPlan(body.data);
+    const enrichedData = {
+      ...body.data,
+      email: body.email,
+      recommendedPlan: rec.recommendedPlan,
+      recommendationReason: rec.rationale,
+      recommendationFocus: rec.focusHighlights,
+      recommendationSource: rec.source,
+      planRequired: body.data?.planRequired || rec.recommendedPlan,
+    };
+    repo.run(
+      `INSERT INTO public_assessments(id,name,email,phone,data,status,created_at,updated_at)
+       VALUES (?,?,?,?,?,'submitted',?,?)`,
+      id,
+      body.name,
+      body.email,
+      body.phone,
+      JSON.stringify(enrichedData),
+      now,
+      now,
+    );
+    const row = repo.one("SELECT * FROM public_assessments WHERE id=?", id);
+    res.status(201).json(formatRow(row));
+  } catch (err) {
+    next(err);
+  }
 });
 
 publicAssessmentRoutes.get("/public/assessments/status", (req, res) => {
@@ -125,51 +149,71 @@ publicAssessmentRoutes.get("/my-assessment-status", auth, (req, res) => {
   res.json(formatRow(row));
 });
 
-publicAssessmentRoutes.post("/assessments/link-email", auth, (req, res) => {
-  const { email } = z
-    .object({ email: z.email().transform((s) => s.trim().toLowerCase()) })
-    .parse(req.body);
-  const row = repo.one(
-    "SELECT * FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
-    email,
-  );
-  ensure(
-    row,
-    404,
-    `No Health Assessment found for "${email}". Please verify the email or fill a new assessment below.`,
-  );
-  const now = new Date().toISOString();
-  repo.run(
-    "UPDATE public_assessments SET linked_user_id=?, updated_at=? WHERE id=?",
-    req.user.id,
-    now,
-    row.id,
-  );
-  let parsed = {};
+publicAssessmentRoutes.post("/assessments/link-email", auth, async (req, res, next) => {
   try {
-    parsed = JSON.parse(row.data || "{}");
-  } catch {}
-  const merged = {
-    ...parsed,
-    fullName: parsed.fullName || row.name,
-    email: row.email,
-    contactNumber: parsed.contactNumber || row.phone,
-    submittedAt: parsed.submittedAt || row.created_at,
-  };
-  repo.run(
-    "INSERT INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
-    req.user.id,
-    JSON.stringify(merged),
-    now,
-  );
-  try {
-    if (row.status === "paid") {
-      repo.run("UPDATE users SET enrolled=1 WHERE id=?", req.user.id);
-    }
-    autoAssignMemberFromAssessment(req.user.id, merged, false);
-  } catch {}
-  const updated = repo.one("SELECT * FROM public_assessments WHERE id=?", row.id);
-  res.json({ assessment: merged, status: formatRow(updated) });
+    const { email } = z
+      .object({ email: z.email().transform((s) => s.trim().toLowerCase()) })
+      .parse(req.body);
+    const row = repo.one(
+      "SELECT * FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
+      email,
+    );
+    ensure(
+      row,
+      404,
+      `No Health Assessment found for "${email}". Please verify the email or fill a new assessment below.`,
+    );
+    const now = new Date().toISOString();
+    repo.run(
+      "UPDATE public_assessments SET linked_user_id=?, updated_at=? WHERE id=?",
+      req.user.id,
+      now,
+      row.id,
+    );
+    let parsed = {};
+    try {
+      parsed = JSON.parse(row.data || "{}");
+    } catch {}
+    const rec = parsed.recommendedPlan
+      ? {
+          recommendedPlan: parsed.recommendedPlan,
+          rationale: parsed.recommendationReason || "",
+          focusHighlights: parsed.recommendationFocus || [],
+          source: parsed.recommendationSource || "Gemini AI Clinical Analysis",
+        }
+      : await recommendAssessmentPlan(parsed);
+    const merged = {
+      ...parsed,
+      fullName: parsed.fullName || row.name,
+      email: row.email,
+      contactNumber: parsed.contactNumber || row.phone,
+      submittedAt: parsed.submittedAt || row.created_at,
+      recommendedPlan: rec.recommendedPlan,
+      recommendationReason: rec.rationale,
+      recommendationFocus: rec.focusHighlights,
+      recommendationSource: rec.source,
+      planRequired:
+        parsed.planRequired && parsed.planRequired !== "Diet Chart Only"
+          ? parsed.planRequired
+          : rec.recommendedPlan,
+    };
+    repo.run(
+      "INSERT INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
+      req.user.id,
+      JSON.stringify(merged),
+      now,
+    );
+    try {
+      if (row.status === "paid") {
+        repo.run("UPDATE users SET enrolled=1 WHERE id=?", req.user.id);
+      }
+      autoAssignMemberFromAssessment(req.user.id, merged, false);
+    } catch {}
+    const updated = repo.one("SELECT * FROM public_assessments WHERE id=?", row.id);
+    res.json({ assessment: merged, status: formatRow(updated) });
+  } catch (err) {
+    next(err);
+  }
 });
 
 publicAssessmentRoutes.get("/public-assessments", auth, admin, (req, res) => {

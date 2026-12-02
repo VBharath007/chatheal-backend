@@ -4,6 +4,24 @@ import { hashPassword, verifyPassword, tokenHash } from "../shared/password.js";
 import { ensure } from "../shared/errors.js";
 import { config } from "../configuration/index.js";
 import { autoAssignMemberFromAssessment } from "../diet/categories.js";
+import { computeRuleBasedPlan } from "../diet/plan-recommender.js";
+
+function withPlanRecommendation(parsed) {
+  if (!parsed || typeof parsed !== "object") return parsed;
+  const copy = { ...parsed };
+  delete copy.planOptions;
+  if (!copy.recommendedPlan) {
+    const rec = computeRuleBasedPlan(copy);
+    copy.recommendedPlan = rec.recommendedPlan;
+    copy.recommendationReason = copy.recommendationReason || rec.rationale;
+    copy.recommendationFocus = copy.recommendationFocus || rec.focusHighlights;
+    copy.recommendationSource = copy.recommendationSource || rec.source;
+  }
+  if (!copy.planRequired || (copy.source === "quick_assessment" && copy.planRequired === "Diet Chart Only")) {
+    copy.planRequired = copy.recommendedPlan;
+  }
+  return copy;
+}
 function createSession(user) {
   const token = randomBytes(32).toString("hex");
   repo.run("DELETE FROM sessions WHERE expires<?", Date.now());
@@ -282,8 +300,7 @@ export const service = {
     );
     if (row?.data) {
       try {
-        const parsed = JSON.parse(row.data);
-        delete parsed.planOptions;
+        const parsed = withPlanRecommendation(JSON.parse(row.data));
         return { ...parsed, updated_at: row.updated_at };
       } catch {
         return null;
@@ -302,8 +319,7 @@ export const service = {
         );
     if (pub?.data) {
       try {
-        const parsed = JSON.parse(pub.data);
-        delete parsed.planOptions;
+        const parsed = withPlanRecommendation(JSON.parse(pub.data));
         return { ...parsed, updated_at: pub.updated_at };
       } catch {
         return null;
@@ -314,7 +330,19 @@ export const service = {
   saveAssessment(user, data) {
     const now = new Date().toISOString();
     const { planOptions: _removedPlanOptions, ...cleanData } = data || {};
-    const payload = { ...cleanData, submittedAt: cleanData?.submittedAt || now };
+    const computed = computeRuleBasedPlan(cleanData);
+    const payload = {
+      ...cleanData,
+      recommendedPlan: cleanData?.recommendedPlan || computed.recommendedPlan,
+      recommendationReason: cleanData?.recommendationReason || computed.rationale,
+      recommendationFocus: cleanData?.recommendationFocus || computed.focusHighlights,
+      recommendationSource: cleanData?.recommendationSource || computed.source,
+      planRequired:
+        cleanData?.planRequired && cleanData.planRequired !== "Diet Chart Only"
+          ? cleanData.planRequired
+          : cleanData?.recommendedPlan || computed.recommendedPlan,
+      submittedAt: cleanData?.submittedAt || now,
+    };
     repo.run(
       "INSERT INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
       user.id,
