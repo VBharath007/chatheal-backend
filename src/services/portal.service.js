@@ -3,7 +3,7 @@ import { repo, publicUser } from "../repositories/portal.repository.js";
 import { hashPassword, verifyPassword, tokenHash } from "../shared/password.js";
 import { ensure } from "../shared/errors.js";
 import { config } from "../configuration/index.js";
-import { autoAssignMemberFromAssessment } from "../diet/categories.js";
+import { autoAssignMemberFromAssessment, syncAllUnassignedDietMembers } from "../diet/categories.js";
 import { computeRuleBasedPlan } from "../diet/plan-recommender.js";
 import { sanitizeAssessmentConditionals } from "../diet/assessment-conditionals.js";
 import { runGarbageCollection } from "./gc.service.js";
@@ -229,6 +229,7 @@ export const service = {
       for (const pa of paidAssessments) {
         service.enrollPaidAssessmentClient(pa);
       }
+      syncAllUnassignedDietMembers();
     } catch {}
     const day = new Date().toLocaleDateString("en-CA", {
       timeZone: "Asia/Kolkata",
@@ -264,7 +265,7 @@ export const service = {
       ) || { calories: 0, logged_days: 0 };
 
       const cat = repo.one(
-        `SELECT dc.name FROM diet_members dm
+        `SELECT dc.id, dc.name FROM diet_members dm
          JOIN diet_categories dc ON dc.id=dm.category_id
          WHERE dm.user_id=? LIMIT 1`,
         c.id,
@@ -309,6 +310,7 @@ export const service = {
 
       return {
         ...c,
+        category_id: cat?.id || "",
         category_name: cat?.name || "",
         today_calories: todayCal,
         today_protein: Math.round(todayStats.protein || 0),
