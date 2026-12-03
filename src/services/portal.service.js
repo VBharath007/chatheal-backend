@@ -5,11 +5,12 @@ import { ensure } from "../shared/errors.js";
 import { config } from "../configuration/index.js";
 import { autoAssignMemberFromAssessment } from "../diet/categories.js";
 import { computeRuleBasedPlan } from "../diet/plan-recommender.js";
+import { sanitizeAssessmentConditionals } from "../diet/assessment-conditionals.js";
 import { runGarbageCollection } from "./gc.service.js";
 
 function withPlanRecommendation(parsed) {
   if (!parsed || typeof parsed !== "object") return parsed;
-  const copy = { ...parsed };
+  const copy = sanitizeAssessmentConditionals({ ...parsed });
   delete copy.planOptions;
   if (!copy.recommendedPlan) {
     const rec = computeRuleBasedPlan(copy);
@@ -330,7 +331,8 @@ export const service = {
   },
   saveAssessment(user, data) {
     const now = new Date().toISOString();
-    const { planOptions: _removedPlanOptions, ...cleanData } = data || {};
+    const { planOptions: _removedPlanOptions, ...rawData } = data || {};
+    const cleanData = sanitizeAssessmentConditionals(rawData);
     const computed = computeRuleBasedPlan(cleanData);
     const payload = {
       ...cleanData,
