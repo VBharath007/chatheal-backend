@@ -12,7 +12,7 @@ const sample = JSON.parse(
 );
 repo.transaction(() => {
   for (const [id, name, email, role] of [
-    ["coach", "Dr. Ananya Rao", "coach@chatheal.local", "admin"],
+    ["coach", "Sujitha C.", "sujitha@gmail.com", "admin"],
     ["client", "Bharath", "client@chatheal.local", "client"],
     ["client2", "Priya Sharma", "priya@chatheal.local", "client"],
   ])
@@ -86,5 +86,5 @@ repo.transaction(() => {
   }
 });
 console.log(
-  "Seed complete. Coach: coach@chatheal.local | Client: client@chatheal.local. Use your SEED_PASSWORD.",
+  "Seed complete. Coach: sujitha@gmail.com | Client: client@chatheal.local.",
 );

@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { config } from "../configuration/index.js";
 import { ensureDatabaseStorage } from "./bootstrap.js";
+import { hashPassword } from "../shared/password.js";
 ensureDatabaseStorage();
 export const db = new DatabaseSync(config.database);
 db.exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
@@ -33,6 +34,77 @@ for (const col of [
   try {
     db.exec(col);
   } catch {}
+}
+
+// One-time idempotent migration: provision Coach Sujitha's admin login and remove legacy demo coach logins
+const isTestEnv =
+  Boolean(process.env.NODE_TEST_CONTEXT) || process.env.NODE_ENV === "test";
+if (!isTestEnv) {
+  try {
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS app_migrations(key TEXT PRIMARY KEY, applied_at TEXT NOT NULL);",
+    );
+    const alreadyMigrated = db
+      .prepare("SELECT 1 AS ok FROM app_migrations WHERE key=?")
+      .get("coach_sujitha_v1");
+    if (!alreadyMigrated) {
+      db.exec("BEGIN");
+      try {
+        const targetEmail = "sujitha@gmail.com";
+        const targetHash = hashPassword("sujitha@chat heal");
+        const existingTarget = db
+          .prepare("SELECT id FROM users WHERE LOWER(email)=?")
+          .get(targetEmail);
+        const existingCoach = db
+          .prepare("SELECT id FROM users WHERE id='coach'")
+          .get();
+
+        let primaryAdminId = existingTarget?.id || existingCoach?.id || "coach";
+        if (existingTarget) {
+          db.prepare(
+            "UPDATE users SET name=?, email=?, password=?, role='admin', active=1 WHERE id=?",
+          ).run("Sujitha C.", targetEmail, targetHash, existingTarget.id);
+        } else if (existingCoach) {
+          db.prepare(
+            "UPDATE users SET name=?, email=?, password=?, role='admin', active=1 WHERE id='coach'",
+          ).run("Sujitha C.", targetEmail, targetHash);
+        } else {
+          db.prepare(
+            "INSERT INTO users(id,name,email,password,role,goal,active,enrolled) VALUES (?,?,?,?,?,?,?,?)",
+          ).run("coach", "Sujitha C.", targetEmail, targetHash, "admin", 2000, 1, 1);
+        }
+
+        const oldAdmins = db
+          .prepare(
+            "SELECT id FROM users WHERE id!=? AND (LOWER(email) IN ('coach@chatheal.local','coach@example.com') OR id='coach-default') AND role='admin'",
+          )
+          .all(primaryAdminId);
+
+        for (const old of oldAdmins) {
+          try {
+            db.prepare("UPDATE diet_plans SET created_by=? WHERE created_by=?").run(
+              primaryAdminId,
+              old.id,
+            );
+          } catch {}
+          db.prepare("DELETE FROM sessions WHERE user_id=?").run(old.id);
+          db.prepare("DELETE FROM users WHERE id=?").run(old.id);
+        }
+
+        db.prepare(
+          "INSERT INTO app_migrations(key, applied_at) VALUES (?,?)",
+        ).run("coach_sujitha_v1", new Date().toISOString());
+        db.exec("COMMIT");
+      } catch (migrationErr) {
+        try {
+          db.exec("ROLLBACK");
+        } catch {}
+        throw migrationErr;
+      }
+    }
+  } catch (err) {
+    console.error("[DB] Coach credential migration error:", err);
+  }
 }
 
 const hasEnrolledCol = db

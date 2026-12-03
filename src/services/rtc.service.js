@@ -66,7 +66,7 @@ export const rtcService = {
 
     const coach = repo.one(
       "SELECT id, name, email FROM users WHERE role='admin' AND active=1 LIMIT 1",
-    ) || { id: "admin", name: "Dr. Ananya Rao", email: "coach@chatheal.local" };
+    ) || { id: "coach", name: "Sujitha C.", email: "sujitha@gmail.com" };
 
     return {
       peers: Array.from(room.peers.values()),
