@@ -117,6 +117,9 @@ export const schemas = {
     slot_id: z.string(),
     note: z.string().max(1000).default(""),
   }),
+  cancelAppointment: z.object({
+    reason: z.string().trim().max(500).optional().default(""),
+  }),
   live: z.object({
     title: z.string().min(3).max(150),
     starts_at: z.iso.datetime(),

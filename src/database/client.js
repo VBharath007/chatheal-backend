@@ -26,6 +26,9 @@ for (const col of [
   "ALTER TABLE live_sessions ADD COLUMN meeting_url TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE public_assessments ADD COLUMN linked_user_id TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE content ADD COLUMN ritual_label TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE appointments ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE appointments ADD COLUMN cancelled_at TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE appointments ADD COLUMN cancelled_by TEXT NOT NULL DEFAULT ''",
 ]) {
   try {
     db.exec(col);

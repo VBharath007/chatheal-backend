@@ -572,9 +572,9 @@ export const service = {
   appointments(u) {
     runGarbageCollection();
     return repo.all(
-      "SELECT a.*,s.starts_at,s.minutes,u.name FROM appointments a JOIN slots s ON s.id=a.slot_id JOIN users u ON u.id=a.user_id" +
-        (u.role === "admin" ? "" : " WHERE a.user_id=?") +
-        " ORDER BY s.starts_at",
+      "SELECT a.*,s.starts_at,s.minutes,u.name,u.email FROM appointments a JOIN slots s ON s.id=a.slot_id JOIN users u ON u.id=a.user_id" +
+        (u.role === "admin" ? "" : " WHERE a.user_id=? AND a.status!='cancelled'") +
+        " ORDER BY CASE WHEN a.status='confirmed' THEN 0 ELSE 1 END, s.starts_at",
       ...(u.role === "admin" ? [] : [u.id]),
     );
   },
@@ -625,7 +625,7 @@ export const service = {
       return { id };
     });
   },
-  cancel(u, id) {
+  cancel(u, id, reason = "") {
     const a = repo.one("SELECT * FROM appointments WHERE id=?", id);
     ensure(
       a && (u.role === "admin" || a.user_id === u.id),
@@ -637,7 +637,18 @@ export const service = {
       400,
       "Only confirmed appointments can be cancelled",
     );
-    repo.run("UPDATE appointments SET status='cancelled' WHERE id=?", id);
+    const now = new Date().toISOString();
+    repo.run(
+      "UPDATE appointments SET status='cancelled', cancel_reason=?, cancelled_at=?, cancelled_by=? WHERE id=?",
+      String(reason || "").trim(),
+      now,
+      u.role === "admin" ? "admin" : "client",
+      id,
+    );
+    return { ok: true };
+  },
+  dismissCancelledAppointment(id) {
+    repo.run("DELETE FROM appointments WHERE id=? AND status='cancelled'", id);
     return { ok: true };
   },
   live(u) {

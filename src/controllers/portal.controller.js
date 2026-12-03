@@ -127,7 +127,13 @@ export const controller = {
         req.params.id,
       ),
     ),
-  cancel: (req, res) => res.json(service.cancel(req.user, req.params.id)),
+  cancel: (req, res) => {
+    if (req.user?.role === "admin" && req.query?.dismiss === "1") {
+      return res.json(service.dismissCancelledAppointment(req.params.id));
+    }
+    const { reason } = schemas.cancelAppointment.parse(req.body || {});
+    return res.json(service.cancel(req.user, req.params.id, reason));
+  },
   live: (req, res) => res.json(service.live(req.user)),
   createLive: (req, res) =>
     res.status(201).json(service.createLive(schemas.live.parse(req.body))),
