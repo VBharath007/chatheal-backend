@@ -5,7 +5,8 @@ import { repo } from "../repositories/portal.repository.js";
 import { service } from "../services/portal.service.js";
 import { autoAssignMemberFromAssessment } from "../diet/categories.js";
 import { recommendAssessmentPlan } from "../diet/plan-recommender.js";
-import { admin, auth } from "../middleware/auth.js";
+import { admin, auth, optionalSession } from "../middleware/auth.js";
+import { sanitizeAssessmentConditionals } from "../diet/assessment-conditionals.js";
 import { ensure } from "../shared/errors.js";
 
 const submitSchema = z.object({
@@ -45,6 +46,7 @@ function formatRow(row) {
     amount: Number(row.amount || 0),
     payment_ref: row.payment_ref || "",
     paid_at: row.paid_at || "",
+    linked_user_id: row.linked_user_id || "",
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -66,27 +68,54 @@ publicAssessmentRoutes.post("/public/assessments", async (req, res, next) => {
     const body = submitSchema.parse(req.body);
     const id = randomUUID();
     const now = new Date().toISOString();
-    const rec = await recommendAssessmentPlan(body.data);
+    const cleanedData = sanitizeAssessmentConditionals(body.data || {});
+    const rec = await recommendAssessmentPlan(cleanedData);
     const enrichedData = {
-      ...body.data,
+      ...cleanedData,
+      fullName: cleanedData.fullName || body.name,
       email: body.email,
+      contactNumber: cleanedData.contactNumber || body.phone,
+      submittedAt: cleanedData.submittedAt || now,
       recommendedPlan: rec.recommendedPlan,
       recommendationReason: rec.rationale,
       recommendationFocus: rec.focusHighlights,
       recommendationSource: rec.source,
-      planRequired: body.data?.planRequired || rec.recommendedPlan,
+      planRequired:
+        cleanedData.planRequired && cleanedData.planRequired !== "Diet Chart Only"
+          ? cleanedData.planRequired
+          : rec.recommendedPlan,
     };
+
+    const sessionUser = optionalSession(req);
+    const linkedUserId = sessionUser && sessionUser.role === "client" ? sessionUser.id : "";
+
     repo.run(
-      `INSERT INTO public_assessments(id,name,email,phone,data,status,created_at,updated_at)
-       VALUES (?,?,?,?,?,'submitted',?,?)`,
+      `INSERT INTO public_assessments(id,name,email,phone,data,status,linked_user_id,created_at,updated_at)
+       VALUES (?,?,?,?,?,'submitted',?,?,?)`,
       id,
       body.name,
       body.email,
       body.phone,
       JSON.stringify(enrichedData),
+      linkedUserId,
       now,
       now,
     );
+
+    if (linkedUserId) {
+      repo.run(
+        `INSERT INTO health_assessments(user_id, data, updated_at)
+         VALUES (?,?,?)
+         ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`,
+        linkedUserId,
+        JSON.stringify(enrichedData),
+        now,
+      );
+      try {
+        autoAssignMemberFromAssessment(linkedUserId, enrichedData, false);
+      } catch {}
+    }
+
     const row = repo.one("SELECT * FROM public_assessments WHERE id=?", id);
     res.status(201).json(formatRow(row));
   } catch (err) {
