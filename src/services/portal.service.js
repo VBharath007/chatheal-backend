@@ -1,6 +1,6 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { COLLECTIONS, store, publicUser } from "../repositories/portal.repository.js";
-import { hashPassword, verifyPassword, tokenHash } from "../shared/password.js";
+import { hashPassword, verifyPassword, tokenHash, isPasswordBreached } from "../shared/password.js";
 import { ensure } from "../shared/errors.js";
 import { config } from "../configuration/index.js";
 import {
@@ -84,6 +84,11 @@ export const service = {
   },
 
   async register({ name, email, password }) {
+    ensure(
+      !(await isPasswordBreached(password)),
+      400,
+      "This password was found in a known data breach. Please click 'Suggest Strong Password' or enter a unique password.",
+    );
     const normalized = email.trim().toLowerCase();
     const existing = await store.findOne(
       COLLECTIONS.USERS,
@@ -158,6 +163,11 @@ export const service = {
       currentPassword !== newPassword,
       400,
       "New password must be different from your current password.",
+    );
+    ensure(
+      !(await isPasswordBreached(newPassword)),
+      400,
+      "This password was found in a known data breach. Please choose a unique password.",
     );
     await store.update(COLLECTIONS.USERS, userId, {
       password: hashPassword(newPassword),
