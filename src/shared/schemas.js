@@ -15,6 +15,30 @@ const https = z.string().refine((s) => {
     return false;
   }
 }, "Use an HTTPS URL");
+const mediaUrl = z.string().refine((s) => {
+  const val = String(s || "").trim();
+  if (!val) return false;
+  if (val.startsWith("/api/uploads/") || val.startsWith("/images/") || val.startsWith("data:image/")) {
+    return true;
+  }
+  try {
+    return new URL(val).protocol === "https:";
+  } catch {
+    return false;
+  }
+}, "Upload a local image or provide a valid HTTPS URL");
+const videoMediaUrl = z.string().refine((s) => {
+  const val = String(s || "").trim();
+  if (!val) return true;
+  if (val.startsWith("/api/uploads/") || val.startsWith("data:video/")) {
+    return true;
+  }
+  try {
+    return new URL(val).protocol === "https:";
+  } catch {
+    return false;
+  }
+}, "Upload a local video or provide a valid HTTPS URL");
 const BLOCKED_WEAK_PASSWORDS = new Set([
   "admin123",
   "admin@123",
@@ -80,9 +104,10 @@ export const schemas = {
     instructions: z.string().max(5000).default(""),
     duration: z.coerce.number().int().min(1).max(300),
     calories: z.coerce.number().int().min(0).max(5000).default(0),
-    image: https,
-    video_url: z.union([z.literal(""), https]).default(""),
+    image: mediaUrl,
+    video_url: videoMediaUrl.default(""),
     published: z.coerce.number().int().min(0).max(1).default(1),
+    ritual_label: z.string().max(80).default(""),
   }),
   slot: z.object({
     starts_at: z.iso.datetime(),

@@ -4,8 +4,10 @@ import { controller as c } from "../controllers/portal.controller.js";
 import { auth, admin, optionalSession } from "../middleware/auth.js";
 import { diet } from "../diet/routes.js";
 import { publicAssessmentRoutes } from "./public-assessments.js";
+import { uploadRoutes } from "./uploads.js";
 export const routes = Router();
 routes.use(publicAssessmentRoutes);
+routes.use(uploadRoutes);
 routes.post("/auth/login", rateLimit({ windowMs: 900000, limit: 20 }), c.login);
 routes.post("/auth/register", rateLimit({ windowMs: 900000, limit: 10 }), c.register);
 routes.get("/auth/session", (req, res) =>

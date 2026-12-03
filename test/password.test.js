@@ -1,13 +1,30 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { schemas } from "../src/shared/schemas.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+const dir = mkdtempSync(path.join(tmpdir(), "chatheal-pw-"));
+process.env.DATABASE_PATH = path.join(dir, "test.sqlite");
+
+const { app } = await import("../src/app.js");
+const { repo } = await import("../src/repositories/portal.repository.js");
+const { hashPassword } = await import("../src/shared/password.js");
+
+after(() => {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch {}
+});
+
 test("strongPassword rejects breached and weak passwords while accepting high-entropy ones", () => {
   for (const weak of ["admin123", "ChatHeal@2026", "short1!", "onlylowercase123", "NoDigitsHere!"]) {
-    assert.equal(schemas.changePassword.safeParse({ currentPassword: "old", newPassword: weak }).success, false, weak);
+    assert.equal(
+      schemas.changePassword.safeParse({ currentPassword: "old", newPassword: weak }).success,
+      false,
+      weak,
+    );
   }
   assert.equal(
     schemas.changePassword.safeParse({
@@ -19,13 +36,6 @@ test("strongPassword rejects breached and weak passwords while accepting high-en
 });
 
 test("POST /auth/change-password updates password hash and rejects wrong current password", async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "chatheal-pw-"));
-  process.env.DB_FILE = path.join(dir, "test.db");
-
-  const { app } = await import("../src/app.js");
-  const { repo } = await import("../src/repositories/portal.repository.js");
-  const { hashPassword } = await import("../src/shared/password.js");
-
   repo.run(
     "INSERT OR IGNORE INTO users(id,name,email,password,role,goal) VALUES (?,?,?,?,?,?)",
     "pw-user",
@@ -71,6 +81,5 @@ test("POST /auth/change-password updates password hash and rejects wrong current
     assert.equal(newLogin.status, 200);
   } finally {
     server.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });

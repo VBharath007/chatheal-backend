@@ -440,6 +440,7 @@ export const service = {
       d.image,
       d.video_url,
       d.published,
+      String(d.ritual_label || "").trim(),
     ];
     if (id) {
       ensure(
@@ -448,14 +449,14 @@ export const service = {
         "Content not found",
       );
       repo.run(
-        "UPDATE content SET title=?,category=?,description=?,ingredients=?,instructions=?,duration=?,calories=?,image=?,video_url=?,published=? WHERE id=?",
+        "UPDATE content SET title=?,category=?,description=?,ingredients=?,instructions=?,duration=?,calories=?,image=?,video_url=?,published=?,ritual_label=? WHERE id=?",
         ...values,
         id,
       );
     } else {
       id = randomUUID();
       repo.run(
-        "INSERT INTO content VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO content(id,title,category,description,ingredients,instructions,duration,calories,image,video_url,published,ritual_label) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         id,
         ...values,
       );
