@@ -82,5 +82,12 @@ uploadRoutes.get("/uploads/:filename", (req, res) => {
     return res.status(404).json({ error: "Media file not found." });
   }
   res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  if (raw.toLowerCase().endsWith(".svg")) {
+    res.setHeader(
+      "Content-Security-Policy",
+      "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+    );
+  }
   return res.sendFile(raw, { root: dir });
 });

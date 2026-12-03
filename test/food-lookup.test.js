@@ -9,12 +9,12 @@ process.env.DATABASE_PATH = join(temp, "food.sqlite");
 
 const { app } = await import("../src/app.js");
 const { service } = await import("../src/services/portal.service.js");
-const { db } = await import("../src/database/client.js");
+const { store } = await import("../src/repositories/portal.repository.js");
 
 let server, base, clientCookie;
 
 before(async () => {
-  service.createClient({
+  await service.createClient({
     name: "Diet Client",
     email: "diet-lookup@test.com",
     password: "TestPassword123!",
@@ -36,7 +36,7 @@ before(async () => {
 
 after(async () => {
   await new Promise((r) => server.close(r));
-  db.close();
+  await store.clearTestMemory();
   rmSync(temp, { recursive: true, force: true });
 });
 

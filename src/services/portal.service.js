@@ -1,12 +1,25 @@
 import { randomUUID, randomBytes } from "node:crypto";
-import { repo, publicUser } from "../repositories/portal.repository.js";
+import { COLLECTIONS, store, publicUser } from "../repositories/portal.repository.js";
 import { hashPassword, verifyPassword, tokenHash } from "../shared/password.js";
 import { ensure } from "../shared/errors.js";
 import { config } from "../configuration/index.js";
-import { autoAssignMemberFromAssessment, syncAllUnassignedDietMembers } from "../diet/categories.js";
+import {
+  autoAssignMemberFromAssessment,
+  syncAllUnassignedDietMembers,
+} from "../diet/categories.js";
 import { computeRuleBasedPlan } from "../diet/plan-recommender.js";
 import { sanitizeAssessmentConditionals } from "../diet/assessment-conditionals.js";
 import { runGarbageCollection } from "./gc.service.js";
+
+function parseJson(raw) {
+  if (!raw) return null;
+  if (typeof raw === "object") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
 
 function withPlanRecommendation(parsed) {
   if (!parsed || typeof parsed !== "object") return parsed;
@@ -19,58 +32,82 @@ function withPlanRecommendation(parsed) {
     copy.recommendationFocus = copy.recommendationFocus || rec.focusHighlights;
     copy.recommendationSource = copy.recommendationSource || rec.source;
   }
-  if (!copy.planRequired || (copy.source === "quick_assessment" && copy.planRequired === "Diet Chart Only")) {
+  if (
+    !copy.planRequired ||
+    (copy.source === "quick_assessment" && copy.planRequired === "Diet Chart Only")
+  ) {
     copy.planRequired = copy.recommendedPlan;
   }
   return copy;
 }
-function createSession(user) {
+
+async function createSession(user) {
   const token = randomBytes(32).toString("hex");
-  repo.run("DELETE FROM sessions WHERE expires<?", Date.now());
-  repo.run(
-    "INSERT INTO sessions VALUES (?,?,?)",
-    tokenHash(token),
-    user.id,
-    Date.now() + 86400000,
+  const now = Date.now();
+  await store.removeWhere(
+    COLLECTIONS.SESSIONS,
+    (s) => Number(s.expires || 0) < now,
   );
+  const hashed = tokenHash(token);
+  await store.set(COLLECTIONS.SESSIONS, hashed, {
+    id: hashed,
+    token: hashed,
+    user_id: user.id,
+    expires: now + 86400000,
+  });
   return { user: publicUser(user), token };
 }
 
+function todayKolkata() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
+function pastDaysIso(days) {
+  return new Date(Date.now() - days * 86400000).toLocaleDateString("en-CA", {
+    timeZone: "Asia/Kolkata",
+  });
+}
+
 export const service = {
-  login({ email, password }) {
-    const u = repo.one(
-      "SELECT * FROM users WHERE LOWER(email)=?",
-      email.trim().toLowerCase(),
+  async login({ email, password }) {
+    const target = email.trim().toLowerCase();
+    const u = await store.findOne(
+      COLLECTIONS.USERS,
+      (x) => String(x.email || "").trim().toLowerCase() === target,
     );
     ensure(
-      u && u.active && verifyPassword(password, u.password),
+      u && Number(u.active) === 1 && verifyPassword(password, u.password),
       401,
       "Email or password is incorrect.",
     );
-    return createSession(u);
+    return await createSession(u);
   },
-  register({ name, email, password }) {
+
+  async register({ name, email, password }) {
     const normalized = email.trim().toLowerCase();
-    const existing = repo.one(
-      "SELECT id, password FROM users WHERE LOWER(email)=?",
-      normalized,
+    const existing = await store.findOne(
+      COLLECTIONS.USERS,
+      (x) => String(x.email || "").trim().toLowerCase() === normalized,
     );
-    const hasPaidAssessment = Boolean(
-      repo.one(
-        "SELECT 1 AS ok FROM public_assessments WHERE LOWER(email)=? AND status='paid' LIMIT 1",
-        normalized,
-      ),
+    const pubRows = await store.find(
+      COLLECTIONS.PUBLIC_ASSESSMENTS,
+      (r) => String(r.email || "").trim().toLowerCase() === normalized,
     );
+    pubRows.sort((a, b) =>
+      String(b.created_at || "").localeCompare(String(a.created_at || "")),
+    );
+    const hasPaidAssessment = pubRows.some((r) => r.status === "paid");
+
     const hashed = hashPassword(password);
     let id;
     if (existing && String(existing.password || "").startsWith("PENDING:")) {
       id = existing.id;
-      repo.run(
-        "UPDATE users SET name=?, password=?, active=1, enrolled=1 WHERE id=?",
-        name.trim(),
-        hashed,
-        id,
-      );
+      await store.update(COLLECTIONS.USERS, id, {
+        name: name.trim(),
+        password: hashed,
+        active: 1,
+        enrolled: 1,
+      });
     } else {
       ensure(
         !existing,
@@ -78,38 +115,39 @@ export const service = {
         "An account with this email already exists. Please sign in.",
       );
       id = randomUUID();
-      repo.run(
-        "INSERT INTO users(id,name,email,password,role,goal,active,enrolled) VALUES (?,?,?,?,?,?,?,?)",
+      await store.set(COLLECTIONS.USERS, id, {
         id,
-        name.trim(),
-        normalized,
-        hashed,
-        "client",
-        2000,
-        1,
-        hasPaidAssessment ? 1 : 0,
-      );
+        name: name.trim(),
+        email: normalized,
+        password: hashed,
+        role: "client",
+        goal: 2000,
+        active: 1,
+        enrolled: hasPaidAssessment ? 1 : 0,
+      });
     }
-    const pubAssess = repo.one(
-      "SELECT data, updated_at FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
-      normalized,
-    );
+
+    const pubAssess = pubRows[0];
     if (pubAssess?.data) {
-      repo.run(
-        "INSERT OR IGNORE INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?)",
-        id,
-        pubAssess.data,
-        pubAssess.updated_at || new Date().toISOString(),
-      );
+      const existingAssess = await store.get(COLLECTIONS.HEALTH_ASSESSMENTS, id);
+      if (!existingAssess) {
+        await store.set(COLLECTIONS.HEALTH_ASSESSMENTS, id, {
+          id,
+          user_id: id,
+          data: parseJson(pubAssess.data) || pubAssess.data,
+          updated_at: pubAssess.updated_at || new Date().toISOString(),
+        });
+      }
       try {
-        autoAssignMemberFromAssessment(id, pubAssess.data, false);
+        await autoAssignMemberFromAssessment(id, pubAssess.data, false);
       } catch {}
     }
-    const u = repo.one("SELECT * FROM users WHERE id=?", id);
-    return createSession(u);
+    const u = await store.get(COLLECTIONS.USERS, id);
+    return await createSession(u);
   },
-  changePassword(userId, { currentPassword, newPassword }) {
-    const u = repo.one("SELECT id, password FROM users WHERE id=?", userId);
+
+  async changePassword(userId, { currentPassword, newPassword }) {
+    const u = await store.get(COLLECTIONS.USERS, userId);
     ensure(u, 404, "User account not found.");
     ensure(
       verifyPassword(currentPassword, u.password),
@@ -121,177 +159,183 @@ export const service = {
       400,
       "New password must be different from your current password.",
     );
-    repo.run(
-      "UPDATE users SET password=? WHERE id=?",
-      hashPassword(newPassword),
-      userId,
-    );
-    return { ok: true };
-  },
-  deleteClient(id) {
-    const existing = repo.one(
-      "SELECT id, email FROM users WHERE id=? AND role='client'",
-      id,
-    );
-    ensure(existing, 404, "Client not found.");
-    repo.transaction(() => {
-      for (const table of [
-        "sessions",
-        "health_assessments",
-        "food_logs",
-        "appointments",
-        "live_session_recipients",
-        "diet_members",
-        "diet_recipients",
-        "diet_reports",
-        "care_charts",
-        "care_wellness",
-        "care_files",
-        "care_profiles",
-      ]) {
-        try {
-          repo.run(`DELETE FROM ${table} WHERE user_id=?`, id);
-        } catch {}
-      }
-      try {
-        repo.run("DELETE FROM live_sessions WHERE client_id=?", id);
-      } catch {}
-      try {
-        if (existing.email) {
-          repo.run(
-            "DELETE FROM public_assessments WHERE LOWER(email)=?",
-            existing.email.trim().toLowerCase(),
-          );
-        }
-      } catch {}
-      repo.run("DELETE FROM users WHERE id=? AND role='client'", id);
+    await store.update(COLLECTIONS.USERS, userId, {
+      password: hashPassword(newPassword),
     });
     return { ok: true };
   },
-  enrollPaidAssessmentClient(row) {
+
+  async deleteClient(id) {
+    const existing = await store.get(COLLECTIONS.USERS, id);
+    ensure(existing && existing.role === "client", 404, "Client not found.");
+
+    for (const col of [
+      COLLECTIONS.SESSIONS,
+      COLLECTIONS.FOOD_LOGS,
+      COLLECTIONS.APPOINTMENTS,
+      COLLECTIONS.LIVE_SESSION_RECIPIENTS,
+      COLLECTIONS.DIET_RECIPIENTS,
+      COLLECTIONS.DIET_REPORTS,
+      COLLECTIONS.CARE_CHARTS,
+      COLLECTIONS.CARE_WELLNESS,
+      COLLECTIONS.CARE_FILES,
+    ]) {
+      await store.removeWhere(col, (r) => r.user_id === id);
+    }
+    for (const col of [
+      COLLECTIONS.HEALTH_ASSESSMENTS,
+      COLLECTIONS.DIET_MEMBERS,
+      COLLECTIONS.CARE_PROFILES,
+    ]) {
+      await store.remove(col, id);
+      await store.removeWhere(col, (r) => r.user_id === id);
+    }
+    await store.removeWhere(
+      COLLECTIONS.LIVE_SESSIONS,
+      (s) => s.client_id === id,
+    );
+    if (existing.email) {
+      const emailLower = existing.email.trim().toLowerCase();
+      await store.removeWhere(
+        COLLECTIONS.PUBLIC_ASSESSMENTS,
+        (pa) => String(pa.email || "").trim().toLowerCase() === emailLower,
+      );
+    }
+    await store.remove(COLLECTIONS.USERS, id);
+    return { ok: true };
+  },
+
+  async enrollPaidAssessmentClient(row) {
     if (!row || row.status !== "paid" || !row.email) return null;
     const email = String(row.email).trim().toLowerCase();
     const name = String(row.name || "Client").trim() || "Client";
-    let u = repo.one("SELECT id, email FROM users WHERE LOWER(email)=?", email);
+    let u = await store.findOne(
+      COLLECTIONS.USERS,
+      (x) => String(x.email || "").trim().toLowerCase() === email,
+    );
     const now = row.paid_at || row.updated_at || new Date().toISOString();
     if (!u) {
       const id = randomUUID();
       const tempPass = randomBytes(16).toString("hex");
-      repo.run(
-        "INSERT INTO users(id,name,email,password,role,goal,active,enrolled) VALUES (?,?,?,?,?,?,?,?)",
+      u = await store.set(COLLECTIONS.USERS, id, {
         id,
         name,
         email,
-        "PENDING:" + hashPassword(tempPass),
-        "client",
-        2000,
-        1,
-        1,
-      );
-      u = { id, email };
+        password: "PENDING:" + hashPassword(tempPass),
+        role: "client",
+        goal: 2000,
+        active: 1,
+        enrolled: 1,
+      });
     } else {
-      repo.run("UPDATE users SET enrolled=1 WHERE id=?", u.id);
+      await store.update(COLLECTIONS.USERS, u.id, { enrolled: 1 });
     }
+
     const targetIds = [u.id];
     if (row.linked_user_id && row.linked_user_id !== u.id) {
-      const linked = repo.one("SELECT id FROM users WHERE id=?", row.linked_user_id);
+      const linked = await store.get(COLLECTIONS.USERS, row.linked_user_id);
       if (linked) {
-        repo.run("UPDATE users SET enrolled=1 WHERE id=?", linked.id);
+        await store.update(COLLECTIONS.USERS, linked.id, { enrolled: 1 });
         targetIds.push(linked.id);
       }
     }
+
     for (const tid of targetIds) {
-      const hasAssess = repo.one(
-        "SELECT user_id FROM health_assessments WHERE user_id=?",
-        tid,
-      );
+      const hasAssess = await store.get(COLLECTIONS.HEALTH_ASSESSMENTS, tid);
       if (!hasAssess && row.data) {
-        const dataStr =
-          typeof row.data === "string" ? row.data : JSON.stringify(row.data);
-        repo.run(
-          "INSERT OR IGNORE INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?)",
-          tid,
-          dataStr,
-          now,
-        );
+        await store.set(COLLECTIONS.HEALTH_ASSESSMENTS, tid, {
+          id: tid,
+          user_id: tid,
+          data: parseJson(row.data) || row.data,
+          updated_at: now,
+        });
       }
       try {
-        autoAssignMemberFromAssessment(tid, row.data, false);
+        await autoAssignMemberFromAssessment(tid, row.data, false);
       } catch {}
     }
     return u;
   },
-  clients() {
+
+  async clients() {
     try {
-      const paidAssessments = repo.all(
-        "SELECT * FROM public_assessments WHERE status='paid'",
+      const paidAssessments = await store.whereEq(
+        COLLECTIONS.PUBLIC_ASSESSMENTS,
+        "status",
+        "paid",
       );
       for (const pa of paidAssessments) {
-        service.enrollPaidAssessmentClient(pa);
+        await service.enrollPaidAssessmentClient(pa);
       }
-      syncAllUnassignedDietMembers();
+      await syncAllUnassignedDietMembers();
     } catch {}
-    const day = new Date().toLocaleDateString("en-CA", {
-      timeZone: "Asia/Kolkata",
-    });
-    const weekAgo = new Date(Date.now() - 6 * 86400000).toLocaleDateString(
-      "en-CA",
-      { timeZone: "Asia/Kolkata" },
-    );
-    const list = repo.all(
-      "SELECT id,name,email,role,goal,active FROM users WHERE role=? AND enrolled=1",
-      "client",
-    );
-    return list.map((c) => {
-      const todayStats = repo.one(
-        `SELECT COALESCE(SUM(f.calories*l.grams/100),0) calories,
-                COALESCE(SUM(f.protein*l.grams/100),0) protein,
-                COALESCE(SUM(f.carbs*l.grams/100),0) carbs,
-                COALESCE(SUM(f.fat*l.grams/100),0) fat
-         FROM food_logs l JOIN foods f ON f.id=l.food_id
-         WHERE l.user_id=? AND l.date=?`,
-        c.id,
-        day,
-      ) || { calories: 0, protein: 0, carbs: 0, fat: 0 };
 
-      const weekStats = repo.one(
-        `SELECT COALESCE(SUM(f.calories*l.grams/100),0) calories,
-                COUNT(DISTINCT l.date) logged_days
-         FROM food_logs l JOIN foods f ON f.id=l.food_id
-         WHERE l.user_id=? AND l.date>=? AND l.date<=?`,
-        c.id,
-        weekAgo,
-        day,
-      ) || { calories: 0, logged_days: 0 };
+    const day = todayKolkata();
+    const weekAgo = pastDaysIso(6);
 
-      const cat = repo.one(
-        `SELECT dc.id, dc.name FROM diet_members dm
-         JOIN diet_categories dc ON dc.id=dm.category_id
-         WHERE dm.user_id=? LIMIT 1`,
-        c.id,
-      );
-      let assessRow = repo.one(
-        "SELECT data, updated_at FROM health_assessments WHERE user_id=?",
-        c.id,
-      );
-      if (!assessRow?.data) {
-        assessRow = repo.one(
-          "SELECT data, updated_at FROM public_assessments WHERE linked_user_id=? OR LOWER(email)=? ORDER BY updated_at DESC LIMIT 1",
-          c.id,
-          String(c.email || "").trim().toLowerCase(),
+    const [users, foodsList, allLogs, members, categories, healthAssessments, pubAssessments] =
+      await Promise.all([
+        store.list(COLLECTIONS.USERS),
+        store.list(COLLECTIONS.FOODS),
+        store.list(COLLECTIONS.FOOD_LOGS),
+        store.list(COLLECTIONS.DIET_MEMBERS),
+        store.list(COLLECTIONS.DIET_CATEGORIES),
+        store.list(COLLECTIONS.HEALTH_ASSESSMENTS),
+        store.list(COLLECTIONS.PUBLIC_ASSESSMENTS),
+      ]);
+
+    const foodMap = new Map(foodsList.map((f) => [f.id, f]));
+    const catMap = new Map(categories.map((c) => [c.id, c]));
+    const memberMap = new Map(members.map((m) => [m.user_id, m]));
+    const assessMap = new Map(healthAssessments.map((a) => [a.user_id, a]));
+
+    const enrolledClients = users
+      .filter((u) => u.role === "client" && Number(u.enrolled ?? 1) === 1)
+      .map((u) => publicUser(u));
+
+    return enrolledClients.map((c) => {
+      const userLogs = allLogs.filter((l) => l.user_id === c.id);
+      const todayStats = { calories: 0, protein: 0, carbs: 0, fat: 0 };
+      const weekDays = new Set();
+      let weekCalories = 0;
+
+      for (const l of userLogs) {
+        const f = foodMap.get(l.food_id);
+        if (!f) continue;
+        const factor = Number(l.grams || 0) / 100;
+        if (l.date === day) {
+          todayStats.calories += Number(f.calories || 0) * factor;
+          todayStats.protein += Number(f.protein || 0) * factor;
+          todayStats.carbs += Number(f.carbs || 0) * factor;
+          todayStats.fat += Number(f.fat || 0) * factor;
+        }
+        if (l.date >= weekAgo && l.date <= day) {
+          weekCalories += Number(f.calories || 0) * factor;
+          weekDays.add(l.date);
+        }
+      }
+
+      const mem = memberMap.get(c.id);
+      const cat = mem ? catMap.get(mem.category_id) : null;
+      const emailLower = String(c.email || "").trim().toLowerCase();
+
+      const matchingPubs = pubAssessments
+        .filter(
+          (pa) =>
+            pa.linked_user_id === c.id ||
+            String(pa.email || "").trim().toLowerCase() === emailLower,
+        )
+        .sort((a, b) =>
+          String(b.updated_at || "").localeCompare(String(a.updated_at || "")),
         );
-      }
-      let assessment = null;
-      if (assessRow?.data) {
-        try {
-          assessment = JSON.parse(assessRow.data);
-        } catch {}
-      }
+
+      const assessRow = assessMap.get(c.id) || matchingPubs[0];
+      const assessment = parseJson(assessRow?.data);
 
       const goal = c.goal || 2000;
       const todayCal = Math.round(todayStats.calories || 0);
-      const loggedDays = weekStats.logged_days || 0;
-      const avg7dCal = loggedDays > 0 ? weekStats.calories / loggedDays : 0;
+      const loggedDays = weekDays.size;
+      const avg7dCal = loggedDays > 0 ? weekCalories / loggedDays : 0;
       const adherencePct =
         todayCal > 0
           ? Math.min(100, Math.round((todayCal / goal) * 100))
@@ -303,10 +347,15 @@ export const service = {
           ? Math.min(100, Math.round((avg7dCal / goal) * 100))
           : 0;
 
-      const paidInfo = repo.one(
-        "SELECT selected_package, amount, paid_at FROM public_assessments WHERE LOWER(email)=? AND status='paid' ORDER BY paid_at DESC LIMIT 1",
-        String(c.email || "").trim().toLowerCase(),
-      );
+      const paidInfo = pubAssessments
+        .filter(
+          (pa) =>
+            pa.status === "paid" &&
+            String(pa.email || "").trim().toLowerCase() === emailLower,
+        )
+        .sort((a, b) =>
+          String(b.paid_at || "").localeCompare(String(a.paid_at || "")),
+        )[0];
 
       return {
         ...c,
@@ -327,42 +376,34 @@ export const service = {
       };
     });
   },
-  getAssessment(user, target) {
+
+  async getAssessment(user, target) {
     const uid = user.role === "admin" && target ? target : user.id;
-    const row = repo.one(
-      "SELECT data, updated_at FROM health_assessments WHERE user_id=?",
-      uid,
-    );
+    const row = await store.get(COLLECTIONS.HEALTH_ASSESSMENTS, uid);
     if (row?.data) {
-      try {
-        const parsed = withPlanRecommendation(JSON.parse(row.data));
-        return { ...parsed, updated_at: row.updated_at };
-      } catch {
-        return null;
-      }
+      const parsed = withPlanRecommendation(parseJson(row.data));
+      return parsed ? { ...parsed, updated_at: row.updated_at } : null;
     }
-    const targetUser = repo.one("SELECT email FROM users WHERE id=?", uid);
-    const pub = targetUser?.email
-      ? repo.one(
-          "SELECT data, updated_at FROM public_assessments WHERE linked_user_id=? OR LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
-          uid,
-          String(targetUser.email).trim().toLowerCase(),
-        )
-      : repo.one(
-          "SELECT data, updated_at FROM public_assessments WHERE linked_user_id=? ORDER BY created_at DESC LIMIT 1",
-          uid,
-        );
+    const targetUser = await store.get(COLLECTIONS.USERS, uid);
+    const emailLower = String(targetUser?.email || "").trim().toLowerCase();
+    const pubs = await store.find(
+      COLLECTIONS.PUBLIC_ASSESSMENTS,
+      (pa) =>
+        pa.linked_user_id === uid ||
+        (emailLower && String(pa.email || "").trim().toLowerCase() === emailLower),
+    );
+    pubs.sort((a, b) =>
+      String(b.created_at || "").localeCompare(String(a.created_at || "")),
+    );
+    const pub = pubs[0];
     if (pub?.data) {
-      try {
-        const parsed = withPlanRecommendation(JSON.parse(pub.data));
-        return { ...parsed, updated_at: pub.updated_at };
-      } catch {
-        return null;
-      }
+      const parsed = withPlanRecommendation(parseJson(pub.data));
+      return parsed ? { ...parsed, updated_at: pub.updated_at } : null;
     }
     return null;
   },
-  saveAssessment(user, data) {
+
+  async saveAssessment(user, data) {
     const now = new Date().toISOString();
     const { planOptions: _removedPlanOptions, ...rawData } = data || {};
     const cleanData = sanitizeAssessmentConditionals(rawData);
@@ -371,7 +412,8 @@ export const service = {
       ...cleanData,
       recommendedPlan: cleanData?.recommendedPlan || computed.recommendedPlan,
       recommendationReason: cleanData?.recommendationReason || computed.rationale,
-      recommendationFocus: cleanData?.recommendationFocus || computed.focusHighlights,
+      recommendationFocus:
+        cleanData?.recommendationFocus || computed.focusHighlights,
       recommendationSource: cleanData?.recommendationSource || computed.source,
       planRequired:
         cleanData?.planRequired && cleanData.planRequired !== "Diet Chart Only"
@@ -379,113 +421,124 @@ export const service = {
           : cleanData?.recommendedPlan || computed.recommendedPlan,
       submittedAt: cleanData?.submittedAt || now,
     };
-    repo.run(
-      "INSERT INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
-      user.id,
-      JSON.stringify(payload),
-      now,
-    );
+
+    await store.set(COLLECTIONS.HEALTH_ASSESSMENTS, user.id, {
+      id: user.id,
+      user_id: user.id,
+      data: payload,
+      updated_at: now,
+    });
+
     try {
-      const email = String(payload.email || user.email || "").trim().toLowerCase();
+      const email = String(payload.email || user.email || "")
+        .trim()
+        .toLowerCase();
       const name = String(payload.fullName || user.name || "Client").trim();
       const phone = String(payload.contactNumber || payload.phone || "").trim();
-      const existingPub = repo.one(
-        "SELECT id FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
-        email,
+      const pubs = email
+        ? await store.find(
+            COLLECTIONS.PUBLIC_ASSESSMENTS,
+            (pa) => String(pa.email || "").trim().toLowerCase() === email,
+          )
+        : [];
+      pubs.sort((a, b) =>
+        String(b.created_at || "").localeCompare(String(a.created_at || "")),
       );
+      const existingPub = pubs[0];
       if (existingPub) {
-        repo.run(
-          "UPDATE public_assessments SET name=?, phone=?, data=?, linked_user_id=COALESCE(NULLIF(linked_user_id,''), ?), updated_at=? WHERE id=?",
+        await store.update(COLLECTIONS.PUBLIC_ASSESSMENTS, existingPub.id, {
           name,
           phone,
-          JSON.stringify({ ...payload, email }),
-          user.id,
-          now,
-          existingPub.id,
-        );
+          data: { ...payload, email },
+          linked_user_id: existingPub.linked_user_id || user.id,
+          updated_at: now,
+        });
       } else if (email) {
-        repo.run(
-          "INSERT INTO public_assessments(id,name,email,phone,data,status,linked_user_id,created_at,updated_at) VALUES (?,?,?,?,?,'submitted',?,?,?)",
-          randomUUID(),
+        const pubId = randomUUID();
+        await store.set(COLLECTIONS.PUBLIC_ASSESSMENTS, pubId, {
+          id: pubId,
           name,
           email,
           phone,
-          JSON.stringify({ ...payload, email }),
-          user.id,
-          now,
-          now,
-        );
+          data: { ...payload, email },
+          status: "submitted",
+          owner_message: "",
+          recommended_package: "",
+          selected_package: "",
+          amount: 0,
+          payment_ref: "",
+          paid_at: "",
+          linked_user_id: user.id,
+          created_at: now,
+          updated_at: now,
+        });
       }
     } catch {}
+
     try {
-      autoAssignMemberFromAssessment(user.id, payload, true);
+      await autoAssignMemberFromAssessment(user.id, payload, true);
     } catch {}
     return { ...payload, updated_at: now };
   },
-  createClient(d) {
+
+  async createClient(d) {
     const id = randomUUID();
-    repo.run(
-      "INSERT INTO users(id,name,email,password,role,goal) VALUES (?,?,?,?,?,?)",
+    const created = await store.set(COLLECTIONS.USERS, id, {
       id,
-      d.name,
-      d.email,
-      hashPassword(d.password),
-      "client",
-      d.goal,
-    );
-    return publicUser(repo.one("SELECT * FROM users WHERE id=?", id));
+      name: d.name,
+      email: d.email,
+      password: hashPassword(d.password),
+      role: "client",
+      goal: d.goal,
+      active: 1,
+      enrolled: 1,
+    });
+    return publicUser(created);
   },
-  listContent(user) {
-    return repo.all(
-      "SELECT * FROM content" +
-        (user.role === "admin" ? "" : " WHERE published=1"),
-    );
+
+  async listContent(user) {
+    const all = await store.list(COLLECTIONS.LIBRARY);
+    if (user.role === "admin") return all;
+    return all.filter((c) => Number(c.published) === 1);
   },
-  saveContent(d, id) {
-    const values = [
-      d.title,
-      d.category,
-      d.description,
-      d.ingredients,
-      d.instructions,
-      d.duration,
-      d.calories,
-      d.image,
-      d.video_url,
-      d.published,
-      String(d.ritual_label || "").trim(),
-    ];
+
+  async saveContent(d, id) {
+    const docData = {
+      title: d.title,
+      category: d.category,
+      description: d.description,
+      ingredients: d.ingredients,
+      instructions: d.instructions,
+      duration: d.duration,
+      calories: d.calories,
+      image: d.image,
+      video_url: d.video_url,
+      published: d.published,
+      ritual_label: String(d.ritual_label || "").trim(),
+    };
     if (id) {
-      ensure(
-        repo.one("SELECT id FROM content WHERE id=?", id),
-        404,
-        "Content not found",
-      );
-      repo.run(
-        "UPDATE content SET title=?,category=?,description=?,ingredients=?,instructions=?,duration=?,calories=?,image=?,video_url=?,published=?,ritual_label=? WHERE id=?",
-        ...values,
-        id,
-      );
-    } else {
-      id = randomUUID();
-      repo.run(
-        "INSERT INTO content(id,title,category,description,ingredients,instructions,duration,calories,image,video_url,published,ritual_label) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        id,
-        ...values,
-      );
+      const existing = await store.get(COLLECTIONS.LIBRARY, id);
+      ensure(existing, 404, "Content not found");
+      return await store.set(COLLECTIONS.LIBRARY, id, { ...docData, id });
     }
-    return repo.one("SELECT * FROM content WHERE id=?", id);
+    const newId = randomUUID();
+    return await store.set(COLLECTIONS.LIBRARY, newId, { ...docData, id: newId });
   },
+
   async foods(q) {
-    let local = repo.all(
-      "SELECT * FROM foods WHERE name LIKE ? LIMIT 30",
-      "%" + q + "%",
-    );
-    if (!config.usdaKey || q.length < 2)
+    const needle = String(q || "").trim().toLowerCase();
+    const allFoods = await store.list(COLLECTIONS.FOODS);
+    const local = allFoods
+      .filter((f) => !needle || String(f.name || "").toLowerCase().includes(needle))
+      .slice(0, 30);
+
+    if (!config.usdaKey || q.length < 2) {
       return {
         items: local,
         source: "Local illustrative foods; verify before client use",
       };
+    }
+
     const response = await fetch(
       "https://api.nal.usda.gov/fdc/v1/foods/search?" +
         new URLSearchParams({ api_key: config.usdaKey }),
@@ -514,152 +567,221 @@ export const service = {
         fat: val(1004),
         source: "USDA FoodData Central; per 100 g",
       };
-      repo.run(
-        "INSERT OR IGNORE INTO foods VALUES (?,?,?,?,?,?,?)",
-        ...Object.values(row),
-      );
+      if (!(await store.get(COLLECTIONS.FOODS, row.id))) {
+        await store.set(COLLECTIONS.FOODS, row.id, row);
+      }
       local.push(row);
     }
     return { items: local, source: "Local + USDA; values per 100 g" };
   },
-  logs(user, day, target) {
+
+  async logs(user, day, target) {
     const uid = user.role === "admin" && target ? target : user.id;
-    return repo.all(
-      "SELECT l.*,f.name,f.calories*l.grams/100 AS calories,f.protein*l.grams/100 AS protein,f.carbs*l.grams/100 AS carbs,f.fat*l.grams/100 AS fat FROM food_logs l JOIN foods f ON f.id=l.food_id WHERE l.user_id=? AND l.date=? ORDER BY l.rowid",
-      uid,
-      day,
-    );
+    const [allLogs, allFoods] = await Promise.all([
+      store.whereEq(COLLECTIONS.FOOD_LOGS, "user_id", uid),
+      store.list(COLLECTIONS.FOODS),
+    ]);
+    const foodMap = new Map(allFoods.map((f) => [f.id, f]));
+    return allLogs
+      .filter((l) => l.date === day)
+      .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))
+      .map((l) => {
+        const f = foodMap.get(l.food_id);
+        if (!f) return null;
+        const factor = Number(l.grams || 0) / 100;
+        return {
+          ...l,
+          name: f.name,
+          calories: Number(f.calories || 0) * factor,
+          protein: Number(f.protein || 0) * factor,
+          carbs: Number(f.carbs || 0) * factor,
+          fat: Number(f.fat || 0) * factor,
+        };
+      })
+      .filter(Boolean);
   },
-  addLog(user, d) {
-    ensure(
-      repo.one("SELECT id FROM foods WHERE id=?", d.food_id),
-      404,
-      "Food not found",
-    );
+
+  async addLog(user, d) {
+    ensure(await store.get(COLLECTIONS.FOODS, d.food_id), 404, "Food not found");
     const id = randomUUID();
-    repo.run(
-      "INSERT INTO food_logs VALUES (?,?,?,?,?,?)",
+    await store.set(COLLECTIONS.FOOD_LOGS, id, {
       id,
-      user.id,
-      d.food_id,
-      d.date,
-      d.meal,
-      d.grams,
-    );
+      user_id: user.id,
+      food_id: d.food_id,
+      date: d.date,
+      meal: d.meal,
+      grams: d.grams,
+      seq: Date.now(),
+    });
     return { id };
   },
-  progress(user, target) {
+
+  async progress(user, target) {
     const uid = user.role === "admin" && target ? target : user.id;
-    return repo.all(
-      "SELECT l.date,ROUND(SUM(f.calories*l.grams/100)) AS calories FROM food_logs l JOIN foods f ON f.id=l.food_id WHERE user_id=? AND l.date>=date('now','-6 days') AND l.date<=date('now') GROUP BY l.date ORDER BY l.date",
-      uid,
-    );
+    const end = new Date().toISOString().slice(0, 10);
+    const start = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
+    const [allLogs, allFoods] = await Promise.all([
+      store.whereEq(COLLECTIONS.FOOD_LOGS, "user_id", uid),
+      store.list(COLLECTIONS.FOODS),
+    ]);
+    const foodMap = new Map(allFoods.map((f) => [f.id, f]));
+    const byDate = new Map();
+    for (const l of allLogs) {
+      if (l.date < start || l.date > end) continue;
+      const f = foodMap.get(l.food_id);
+      if (!f) continue;
+      const kcal = (Number(f.calories || 0) * Number(l.grams || 0)) / 100;
+      byDate.set(l.date, (byDate.get(l.date) || 0) + kcal);
+    }
+    return Array.from(byDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, calories]) => ({ date, calories: Math.round(calories) }));
   },
-  slots() {
-    runGarbageCollection();
-    return repo.all(
-      "SELECT s.* FROM slots s WHERE s.starts_at>? AND NOT EXISTS(SELECT 1 FROM appointments a WHERE a.slot_id=s.id AND a.status='confirmed') ORDER BY starts_at",
-      new Date().toISOString(),
+
+  async slots() {
+    await runGarbageCollection();
+    const nowIso = new Date().toISOString();
+    const [allSlots, allAppts] = await Promise.all([
+      store.list(COLLECTIONS.SLOTS),
+      store.list(COLLECTIONS.APPOINTMENTS),
+    ]);
+    const bookedSlotIds = new Set(
+      allAppts.filter((a) => a.status === "confirmed").map((a) => a.slot_id),
     );
+    return allSlots
+      .filter((s) => s.starts_at > nowIso && !bookedSlotIds.has(s.id))
+      .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
   },
-  createSlot(d) {
-    runGarbageCollection();
+
+  async createSlot(d) {
+    await runGarbageCollection();
     ensure(Date.parse(d.starts_at) > Date.now(), 400, "Choose a future time");
     const end = Date.parse(d.starts_at) + d.minutes * 60000;
+    const allSlots = await store.list(COLLECTIONS.SLOTS);
     ensure(
-      !repo
-        .all("SELECT * FROM slots")
-        .some(
-          (s) =>
-            Date.parse(s.starts_at) < end &&
-            Date.parse(s.starts_at) + s.minutes * 60000 >
-              Date.parse(d.starts_at),
-        ),
+      !allSlots.some(
+        (s) =>
+          Date.parse(s.starts_at) < end &&
+          Date.parse(s.starts_at) + s.minutes * 60000 > Date.parse(d.starts_at),
+      ),
       409,
       "Slot overlaps existing availability",
     );
     const id = randomUUID();
-    repo.run("INSERT INTO slots VALUES (?,?,?)", id, d.starts_at, d.minutes);
+    await store.set(COLLECTIONS.SLOTS, id, {
+      id,
+      starts_at: d.starts_at,
+      minutes: d.minutes,
+    });
     return { id };
   },
-  appointments(u) {
-    runGarbageCollection();
-    const rows = repo.all(
-      "SELECT a.*,s.starts_at,s.minutes,u.name,u.email FROM appointments a JOIN slots s ON s.id=a.slot_id JOIN users u ON u.id=a.user_id" +
-        (u.role === "admin" ? "" : " WHERE a.user_id=? AND a.status!='cancelled'") +
-        " ORDER BY CASE WHEN a.status='confirmed' THEN 0 ELSE 1 END, s.starts_at",
-      ...(u.role === "admin" ? [] : [u.id]),
-    );
-    return rows.map((row) => {
-      let assessRow = repo.one(
-        "SELECT data FROM health_assessments WHERE user_id=?",
-        row.user_id,
-      );
-      if (!assessRow?.data) {
-        assessRow = repo.one(
-          "SELECT data FROM public_assessments WHERE linked_user_id=? OR LOWER(email)=? ORDER BY updated_at DESC LIMIT 1",
-          row.user_id,
-          String(row.email || "").trim().toLowerCase(),
-        );
-      }
-      let gender = "";
-      if (assessRow?.data) {
-        try {
-          gender = String(JSON.parse(assessRow.data)?.gender || "");
-        } catch {}
-      }
+
+  async appointments(u) {
+    await runGarbageCollection();
+    const [allAppts, allSlots, allUsers, allAssess, allPub] = await Promise.all([
+      store.list(COLLECTIONS.APPOINTMENTS),
+      store.list(COLLECTIONS.SLOTS),
+      store.list(COLLECTIONS.USERS),
+      store.list(COLLECTIONS.HEALTH_ASSESSMENTS),
+      store.list(COLLECTIONS.PUBLIC_ASSESSMENTS),
+    ]);
+    const slotMap = new Map(allSlots.map((s) => [s.id, s]));
+    const userMap = new Map(allUsers.map((usr) => [usr.id, usr]));
+    const assessMap = new Map(allAssess.map((a) => [a.user_id, a]));
+
+    const filtered = allAppts
+      .filter((a) =>
+        u.role === "admin"
+          ? true
+          : a.user_id === u.id && a.status !== "cancelled",
+      )
+      .map((a) => {
+        const s = slotMap.get(a.slot_id);
+        const usr = userMap.get(a.user_id);
+        if (!s || !usr) return null;
+        return {
+          ...a,
+          starts_at: s.starts_at,
+          minutes: s.minutes,
+          name: usr.name,
+          email: usr.email,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => {
+        const rankA = a.status === "confirmed" ? 0 : 1;
+        const rankB = b.status === "confirmed" ? 0 : 1;
+        if (rankA !== rankB) return rankA - rankB;
+        return String(a.starts_at).localeCompare(String(b.starts_at));
+      });
+
+    return filtered.map((row) => {
+      const emailLower = String(row.email || "").trim().toLowerCase();
+      const matchingPub = allPub
+        .filter(
+          (pa) =>
+            pa.linked_user_id === row.user_id ||
+            String(pa.email || "").trim().toLowerCase() === emailLower,
+        )
+        .sort((a, b) =>
+          String(b.updated_at || "").localeCompare(String(a.updated_at || "")),
+        )[0];
+      const assessRow = assessMap.get(row.user_id) || matchingPub;
+      const parsed = parseJson(assessRow?.data);
+      const gender = String(parsed?.gender || "");
       return { ...row, gender };
     });
   },
-  book(u, d, existing) {
-    return repo.transaction(() => {
-      const slot = repo.one("SELECT * FROM slots WHERE id=?", d.slot_id);
+
+  async book(u, d, existing) {
+    const slot = await store.get(COLLECTIONS.SLOTS, d.slot_id);
+    ensure(
+      slot && Date.parse(slot.starts_at) > Date.now(),
+      400,
+      "Choose an available future slot",
+    );
+
+    const slotBooked = await store.findOne(
+      COLLECTIONS.APPOINTMENTS,
+      (a) => a.slot_id === d.slot_id && a.status === "confirmed",
+    );
+    ensure(!slotBooked, 409, "Slot already booked");
+
+    if (existing) {
+      const old = await store.get(COLLECTIONS.APPOINTMENTS, existing);
       ensure(
-        slot && Date.parse(slot.starts_at) > Date.now(),
+        old && (old.user_id === u.id || u.role === "admin"),
+        404,
+        "Appointment not found",
+      );
+      ensure(
+        old.status === "confirmed",
         400,
-        "Choose an available future slot",
+        "Only confirmed appointments can be rescheduled",
       );
-      ensure(
-        !repo.one(
-          "SELECT id FROM appointments WHERE slot_id=? AND status='confirmed'",
-          d.slot_id,
-        ),
-        409,
-        "Slot already booked",
-      );
-      if (existing) {
-        const old = repo.one("SELECT * FROM appointments WHERE id=?", existing);
-        ensure(
-          old && (old.user_id === u.id || u.role === "admin"),
-          404,
-          "Appointment not found",
-        );
-        ensure(
-          old.status === "confirmed",
-          400,
-          "Only confirmed appointments can be rescheduled",
-        );
-        repo.run(
-          "UPDATE appointments SET slot_id=?,note=? WHERE id=?",
-          d.slot_id,
-          d.note,
-          existing,
-        );
-        return { id: existing };
-      }
-      const id = randomUUID();
-      repo.run(
-        "INSERT INTO appointments(id,user_id,slot_id,note) VALUES (?,?,?,?)",
-        id,
-        u.id,
-        d.slot_id,
-        d.note,
-      );
-      return { id };
+      await store.update(COLLECTIONS.APPOINTMENTS, existing, {
+        slot_id: d.slot_id,
+        note: d.note,
+      });
+      return { id: existing };
+    }
+
+    const id = randomUUID();
+    await store.set(COLLECTIONS.APPOINTMENTS, id, {
+      id,
+      user_id: u.id,
+      slot_id: d.slot_id,
+      status: "confirmed",
+      note: d.note,
+      cancel_reason: "",
+      cancelled_at: "",
+      cancelled_by: "",
     });
+    return { id };
   },
-  cancel(u, id, reason = "") {
-    const a = repo.one("SELECT * FROM appointments WHERE id=?", id);
+
+  async cancel(u, id, reason = "") {
+    const a = await store.get(COLLECTIONS.APPOINTMENTS, id);
     ensure(
       a && (u.role === "admin" || a.user_id === u.id),
       404,
@@ -671,74 +793,123 @@ export const service = {
       "Only confirmed appointments can be cancelled",
     );
     const now = new Date().toISOString();
-    repo.run(
-      "UPDATE appointments SET status='cancelled', cancel_reason=?, cancelled_at=?, cancelled_by=? WHERE id=?",
-      String(reason || "").trim(),
-      now,
-      u.role === "admin" ? "admin" : "client",
-      id,
-    );
+    await store.update(COLLECTIONS.APPOINTMENTS, id, {
+      status: "cancelled",
+      cancel_reason: String(reason || "").trim(),
+      cancelled_at: now,
+      cancelled_by: u.role === "admin" ? "admin" : "client",
+    });
     return { ok: true };
   },
-  dismissCancelledAppointment(id) {
-    repo.run("DELETE FROM appointments WHERE id=? AND status='cancelled'", id);
-    return { ok: true };
-  },
-  live(u) {
-    runGarbageCollection();
-    if (u.role === "admin") {
-      return repo.all(
-        `SELECT s.id,s.title,s.starts_at,s.minutes,s.client_id,s.room,s.category_id,s.category_name,s.meeting_url,
-         (SELECT COUNT(*) FROM live_session_recipients r WHERE r.session_id=s.id) recipient_count
-         FROM live_sessions s ORDER BY s.starts_at`,
-      );
+
+  async dismissCancelledAppointment(id) {
+    const a = await store.get(COLLECTIONS.APPOINTMENTS, id);
+    if (a && a.status === "cancelled") {
+      await store.remove(COLLECTIONS.APPOINTMENTS, id);
     }
-    return repo.all(
-      `SELECT DISTINCT s.id,s.title,s.starts_at,s.minutes,s.client_id,s.room,s.category_id,s.category_name,s.meeting_url
-       FROM live_sessions s
-       LEFT JOIN live_session_recipients r ON r.session_id=s.id
-       LEFT JOIN diet_members dm ON dm.category_id=s.category_id AND s.category_id!=''
-       WHERE s.client_id=? OR r.user_id=? OR dm.user_id=?
-       ORDER BY s.starts_at`,
-      u.id,
-      u.id,
-      u.id,
-    );
+    return { ok: true };
   },
-  createLive(d) {
+
+  async live(u) {
+    await runGarbageCollection();
+    const [sessions, recipients, members] = await Promise.all([
+      store.list(COLLECTIONS.LIVE_SESSIONS),
+      store.list(COLLECTIONS.LIVE_SESSION_RECIPIENTS),
+      store.list(COLLECTIONS.DIET_MEMBERS),
+    ]);
+
+    if (u.role === "admin") {
+      return sessions
+        .map((s) => ({
+          id: s.id,
+          title: s.title,
+          starts_at: s.starts_at,
+          minutes: s.minutes,
+          client_id: s.client_id,
+          room: s.room,
+          category_id: s.category_id || "",
+          category_name: s.category_name || "",
+          meeting_url: s.meeting_url || "",
+          recipient_count: recipients.filter((r) => r.session_id === s.id).length,
+        }))
+        .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+    }
+
+    const userRecipientSessionIds = new Set(
+      recipients.filter((r) => r.user_id === u.id).map((r) => r.session_id),
+    );
+    const userCatIds = new Set(
+      members.filter((m) => m.user_id === u.id).map((m) => m.category_id),
+    );
+
+    return sessions
+      .filter(
+        (s) =>
+          s.client_id === u.id ||
+          userRecipientSessionIds.has(s.id) ||
+          (s.category_id && userCatIds.has(s.category_id)),
+      )
+      .map((s) => ({
+        id: s.id,
+        title: s.title,
+        starts_at: s.starts_at,
+        minutes: s.minutes,
+        client_id: s.client_id,
+        room: s.room,
+        category_id: s.category_id || "",
+        category_name: s.category_name || "",
+        meeting_url: s.meeting_url || "",
+      }))
+      .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+  },
+
+  async createLive(d) {
     ensure(Date.parse(d.starts_at) > Date.now(), 400, "Choose a future time");
     const isCategory = !!(d.category_id || d.category_name);
     ensure(isCategory || d.client_id, 400, "Select a category or active client");
+
+    const [users, members] = await Promise.all([
+      store.list(COLLECTIONS.USERS),
+      store.list(COLLECTIONS.DIET_MEMBERS),
+    ]);
+    const activeEnrolledClientIds = new Set(
+      users
+        .filter(
+          (u) =>
+            u.role === "client" &&
+            Number(u.active) === 1 &&
+            Number(u.enrolled ?? 1) === 1,
+        )
+        .map((u) => u.id),
+    );
 
     let primaryClientId = d.client_id;
     let recipientIds = [];
 
     if (isCategory) {
-      if (d.category_id && !d.category_id.startsWith("health:") && d.category_id !== "all") {
-        // Diet Studio category -> all active enrolled members in this category
-        recipientIds = repo
-          .all(
-            "SELECT u.id FROM users u JOIN diet_members m ON m.user_id=u.id WHERE m.category_id=? AND u.active=1 AND u.enrolled=1",
-            d.category_id,
+      if (
+        d.category_id &&
+        !d.category_id.startsWith("health:") &&
+        d.category_id !== "all"
+      ) {
+        recipientIds = members
+          .filter(
+            (m) =>
+              m.category_id === d.category_id &&
+              activeEnrolledClientIds.has(m.user_id),
           )
-          .map((x) => x.id);
+          .map((m) => m.user_id);
       }
       if (!recipientIds.length) {
-        // Health condition category or All Active Clients -> include all active enrolled clients
-        recipientIds = repo
-          .all("SELECT id FROM users WHERE role='client' AND active=1 AND enrolled=1")
-          .map((x) => x.id);
+        recipientIds = Array.from(activeEnrolledClientIds);
       }
       primaryClientId =
         recipientIds[0] ||
-        repo.one("SELECT id FROM users WHERE active=1 LIMIT 1")?.id;
+        users.find((u) => Number(u.active) === 1)?.id;
       ensure(primaryClientId, 400, "No active clients found");
     } else {
       ensure(
-        repo.one(
-          "SELECT id FROM users WHERE id=? AND role='client' AND active=1 AND enrolled=1",
-          d.client_id,
-        ),
+        activeEnrolledClientIds.has(d.client_id),
         400,
         "Select an active client",
       );
@@ -753,46 +924,48 @@ export const service = {
         .slice(0, n)
         .toLowerCase();
     const roomCode = `chatheal-${seg(3)}-${seg(4)}-${seg(3)}`;
-    repo.transaction(() => {
-      repo.run(
-        "INSERT INTO live_sessions(id,title,starts_at,minutes,client_id,room,category_id,category_name,meeting_url) VALUES (?,?,?,?,?,?,?,?,?)",
-        id,
-        d.title,
-        d.starts_at,
-        d.minutes,
-        primaryClientId,
-        roomCode,
-        d.category_id || "",
-        d.category_name || "",
-        d.meeting_url || "",
-      );
-      for (const uid of recipientIds) {
-        repo.run(
-          "INSERT OR IGNORE INTO live_session_recipients(session_id,user_id) VALUES (?,?)",
-          id,
-          uid,
-        );
-      }
+
+    await store.set(COLLECTIONS.LIVE_SESSIONS, id, {
+      id,
+      title: d.title,
+      starts_at: d.starts_at,
+      minutes: d.minutes,
+      client_id: primaryClientId,
+      room: roomCode,
+      category_id: d.category_id || "",
+      category_name: d.category_name || "",
+      meeting_url: d.meeting_url || "",
     });
+    for (const uid of recipientIds) {
+      const recId = `${id}_${uid}`;
+      await store.set(COLLECTIONS.LIVE_SESSION_RECIPIENTS, recId, {
+        id: recId,
+        session_id: id,
+        user_id: uid,
+      });
+    }
     return { id, recipient_count: recipientIds.length };
   },
-  join(u, id) {
-    const s = repo.one("SELECT * FROM live_sessions WHERE id=?", id);
-    const hasAccess =
-      s &&
-      (u.role === "admin" ||
-        s.client_id === u.id ||
-        !!repo.one(
-          "SELECT 1 ok FROM live_session_recipients WHERE session_id=? AND user_id=?",
-          id,
-          u.id,
-        ) ||
-        (s.category_id &&
-          !!repo.one(
-            "SELECT 1 ok FROM diet_members WHERE category_id=? AND user_id=?",
-            s.category_id,
-            u.id,
-          )));
+
+  async join(u, id) {
+    const s = await store.get(COLLECTIONS.LIVE_SESSIONS, id);
+    let hasAccess = false;
+    if (s) {
+      if (u.role === "admin" || s.client_id === u.id) {
+        hasAccess = true;
+      } else {
+        const rec = await store.get(
+          COLLECTIONS.LIVE_SESSION_RECIPIENTS,
+          `${id}_${u.id}`,
+        );
+        if (rec) {
+          hasAccess = true;
+        } else if (s.category_id) {
+          const mem = await store.get(COLLECTIONS.DIET_MEMBERS, u.id);
+          if (mem && mem.category_id === s.category_id) hasAccess = true;
+        }
+      }
+    }
     ensure(hasAccess, 404, "Session not found");
     if (s.meeting_url) {
       return { url: s.meeting_url, external: true };

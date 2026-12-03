@@ -35,4 +35,11 @@ export const config = {
   production: process.env.NODE_ENV === "production",
   usdaKey: process.env.USDA_API_KEY || "",
   jitsiDomain: process.env.JITSI_DOMAIN || "meet.jit.si",
+  firebase: {
+    projectId: String(process.env.FIREBASE_PROJECT_ID || "").trim(),
+    clientEmail: String(process.env.FIREBASE_CLIENT_EMAIL || "").trim(),
+    privateKey: String(process.env.FIREBASE_PRIVATE_KEY || "")
+      .replace(/\\n/g, "\n")
+      .trim(),
+  },
 };

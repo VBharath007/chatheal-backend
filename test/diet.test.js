@@ -5,12 +5,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import ExcelJS from 'exceljs';
 const temp=mkdtempSync(join(tmpdir(),'diet-test-'));process.env.DATABASE_PATH=join(temp,'test.sqlite');
-const {app}=await import('../src/app.js');const {repo}=await import('../src/repositories/portal.repository.js');const {db}=await import('../src/database/client.js');const {hashPassword}=await import('../src/shared/password.js');const {todayIST}=await import('../src/diet/routes.js');
+const {app}=await import('../src/app.js');const {COLLECTIONS,store}=await import('../src/repositories/portal.repository.js');const {hashPassword}=await import('../src/shared/password.js');const {todayIST}=await import('../src/diet/routes.js');
 let server,base,cookies={};
 const today=todayIST();const dt=new Date(today+'T00:00:00Z');const day=(dt.getUTCDay()+6)%7;dt.setUTCDate(dt.getUTCDate()-day);const week=dt.toISOString().slice(0,10);
 async function call(path,method='GET',body,who='coach'){const r=await fetch(base+'/diet'+path,{method,headers:{'Content-Type':'application/json',...(cookies[who]?{cookie:cookies[who]}:{})},body:body?JSON.stringify(body):undefined});return {status:r.status,body:await r.json()};}
-before(async()=>{for(const id of ['coach','alice','bob','cara'])repo.run('INSERT INTO users(id,name,email,password,role) VALUES (?,?,?,?,?)',id,id,id+'@example.com',hashPassword('TestingPassword123!'),id==='coach'?'admin':'client');server=app.listen(0);await new Promise(r=>server.once('listening',r));base='http://127.0.0.1:'+server.address().port+'/api';for(const id of ['coach','alice','bob','cara']){const r=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:id+'@example.com',password:'TestingPassword123!'})});cookies[id]=r.headers.get('set-cookie').split(';')[0];}});
-after(async()=>{await new Promise(r=>server.close(r));db.close();rmSync(temp,{recursive:true});});
+before(async()=>{for(const id of ['coach','alice','bob','cara'])await store.set(COLLECTIONS.USERS,id,{id,name:id,email:id+'@example.com',password:hashPassword('TestingPassword123!'),role:id==='coach'?'admin':'client',goal:2000,active:1,enrolled:1});server=app.listen(0);await new Promise(r=>server.once('listening',r));base='http://127.0.0.1:'+server.address().port+'/api';for(const id of ['coach','alice','bob','cara']){const r=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:id+'@example.com',password:'TestingPassword123!'})});cookies[id]=r.headers.get('set-cookie').split(';')[0];}});
+after(async()=>{await new Promise(r=>server.close(r));await store.clearTestMemory();rmSync(temp,{recursive:true});});
 test('real workbook import, category isolation, draft, publication, submit, pending and Excel export',async()=>{
  assert.equal((await call('/categories','GET',null,'anonymous')).status,401);
  assert.equal((await call('/categories','POST',{name:'A'},'alice')).status,403);
@@ -41,7 +41,7 @@ test('real workbook import, category isolation, draft, publication, submit, pend
  // Existing published recipients stay fixed after a membership change.
  await call('/members/alice','PUT',{category_id:b.id});assert.equal((await call('/today?date='+today,'GET',null,'alice')).body.plan.id,id);
  const second=(await call('/plans','POST',{...p,category_id:b.id})).body;assert.equal((await call('/plans/'+second.id+'/publish','POST',{})).status,409);
- assert.equal(repo.one('SELECT COUNT(*) n FROM diet_recipients WHERE plan_id=?',second.id).n,0);
+ assert.equal((await store.whereEq(COLLECTIONS.DIET_RECIPIENTS,'plan_id',second.id)).length,0);
 });
 test('invalid workbook and dates are rejected; formulas are not treated as food',async()=>{
  assert.equal((await call('/import','POST',{base64:'not-a-workbook'})).status,400);

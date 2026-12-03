@@ -8,7 +8,7 @@ import { errorHandler } from "./middleware/errors.js";
 function isAllowedOrigin(origin) {
   if (!origin) return true;
   if (config.origins.includes(origin)) return true;
-  if (/^https:\/\/([a-z0-9-]+\.)?(vercel\.app|pages\.dev|netlify\.app)$/i.test(origin))
+  if (/^https:\/\/([a-z0-9-]+\.)?chatheal[a-z0-9-]*\.(vercel\.app|pages\.dev|netlify\.app)$/i.test(origin))
     return true;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
   return false;

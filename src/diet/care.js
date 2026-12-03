@@ -1,10 +1,12 @@
 import { Router } from "express";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import path from "node:path";
 import ExcelJS from "exceljs";
 import unzipper from "unzipper";
-import { db } from "../database/client.js";
-import { repo } from "../repositories/portal.repository.js";
+import { COLLECTIONS, store } from "../repositories/portal.repository.js";
+import { getUploadDir } from "../routes/uploads.js";
 import { admin } from "../middleware/auth.js";
 import { ensure } from "../shared/errors.js";
 import { date } from "../shared/schemas.js";
@@ -14,6 +16,10 @@ const today = () =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(
     new Date(),
   );
+const addDays = (d, n) =>
+  new Date(Date.parse(d + "T00:00:00Z") + n * 86400000)
+    .toISOString()
+    .slice(0, 10);
 export const keys = ["calories", "protein", "fat", "carbs", "fiber"];
 export const defaultTests = [
   ["CBC Test", "Complete Blood Count"],
@@ -36,10 +42,7 @@ export const defaultTests = [
   tests,
   done: false,
 }));
-db.exec(`CREATE TABLE IF NOT EXISTS care_profiles(user_id TEXT PRIMARY KEY REFERENCES users(id),data TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1);
-CREATE TABLE IF NOT EXISTS care_charts(user_id TEXT NOT NULL REFERENCES users(id),date TEXT NOT NULL,data TEXT NOT NULL,published INTEGER NOT NULL DEFAULT 0,version INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,date));
-CREATE TABLE IF NOT EXISTS care_wellness(user_id TEXT NOT NULL REFERENCES users(id),date TEXT NOT NULL,data TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(user_id,date));
-CREATE TABLE IF NOT EXISTS care_files(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),name TEXT NOT NULL,mime TEXT NOT NULL,kind TEXT NOT NULL,shared INTEGER NOT NULL,week INTEGER,title TEXT NOT NULL,bytes BLOB NOT NULL,uploaded_by TEXT NOT NULL REFERENCES users(id),created_at TEXT NOT NULL);`);
+
 const short = z.string().trim().max(300);
 const amount = z.number().finite().min(0).max(100000).nullable();
 const targetSchema = z.object({
@@ -125,20 +128,29 @@ const wellnessSchema = z.object({
   minutes: z.number().min(0).max(1440).nullable(),
   custom: z.record(z.string().max(60), z.string().max(1000)),
 });
-function client(req) {
+
+function parseObj(raw, fallback) {
+  if (!raw) return fallback;
+  if (typeof raw === "object") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+async function client(req) {
   const id =
     req.user.role === "admin" ? String(req.query.user_id || "") : req.user.id;
-  ensure(
-    repo.one("SELECT id FROM users WHERE id=? AND role='client'", id),
-    404,
-    "Select a valid client",
-  );
+  const u = id ? await store.get(COLLECTIONS.USERS, id) : null;
+  ensure(u && u.role === "client", 404, "Select a valid client");
   return id;
 }
-function profile(id) {
-  const row = repo.one("SELECT * FROM care_profiles WHERE user_id=?", id);
+
+async function profile(id) {
+  const row = await store.get(COLLECTIONS.CARE_PROFILES, id);
   return row
-    ? { ...JSON.parse(row.data), version: row.version }
+    ? { ...parseObj(row.data, {}), version: row.version }
     : {
         joined: null,
         private_notes: "",
@@ -148,11 +160,13 @@ function profile(id) {
         version: 0,
       };
 }
+
 export function weekNumber(joined, d) {
   return !joined || d < joined
     ? null
     : Math.floor((Date.parse(d) - Date.parse(joined)) / 604800000) + 1;
 }
+
 export function estimateMacros(food) {
   const s = String(food || "").toLowerCase();
   if (s.includes("pumpkin") || s.includes("pumkin")) return { calories: 45, protein: 1, fat: 0.2, carbs: 10, fiber: 2 };
@@ -185,19 +199,26 @@ export function estimateMacros(food) {
   if (s.includes("amla water") || s.includes("liters")) return { calories: 30, protein: 1, fat: 0, carbs: 6, fiber: 2 };
   return { calories: 150, protein: 5, fat: 4, carbs: 22, fiber: 3 };
 }
-export function planTargetsForDate(id, d) {
+
+export async function planTargetsForDate(id, d) {
   const dayIdx = (new Date(d + "T00:00:00Z").getUTCDay() + 6) % 7;
-  const plans = repo.all(
-    "SELECT p.items FROM diet_plans p JOIN diet_recipients r ON r.plan_id=p.id WHERE r.user_id=? AND p.status='published' AND p.week<=? AND date(p.week,'+6 days')>=?",
-    id,
-    d,
-    d,
+  const [recipients, allPlans] = await Promise.all([
+    store.whereEq(COLLECTIONS.DIET_RECIPIENTS, "user_id", id),
+    store.list(COLLECTIONS.DIET_PLANS),
+  ]);
+  const recPlanIds = new Set(recipients.map((r) => r.plan_id));
+  const plans = allPlans.filter(
+    (p) =>
+      recPlanIds.has(p.id) &&
+      p.status === "published" &&
+      p.week <= d &&
+      addDays(p.week, 6) >= d,
   );
   if (!plans.length) return null;
   const sum = { calories: 0, protein: 0, fat: 0, carbs: 0, fiber: 0 };
   let count = 0;
   for (const p of plans) {
-    const items = JSON.parse(p.items || "[]").filter(
+    const items = parseObj(p.items, []).filter(
       (i) => i.day === undefined || Number(i.day) === dayIdx,
     );
     for (const i of items) {
@@ -208,6 +229,7 @@ export function planTargetsForDate(id, d) {
   }
   return count ? sum : null;
 }
+
 export function totals(rows) {
   return Object.fromEntries(
     keys.map((k) => [
@@ -220,24 +242,18 @@ export function totals(rows) {
     ]),
   );
 }
-function chart(id, d, isAdmin) {
-  const r = repo.one(
-    "SELECT * FROM care_charts WHERE user_id=? AND date=?",
-    id,
-    d,
-  );
+
+async function chart(id, d, isAdmin) {
+  const r = await store.get(COLLECTIONS.CARE_CHARTS, `${id}_${d}`);
   return r && (isAdmin || r.published)
-    ? { ...JSON.parse(r.data), version: r.version, published: !!r.published }
+    ? { ...parseObj(r.data, {}), version: r.version, published: !!r.published }
     : null;
 }
-function wellness(id, d) {
-  const r = repo.one(
-    "SELECT * FROM care_wellness WHERE user_id=? AND date=?",
-    id,
-    d,
-  );
+
+async function wellness(id, d) {
+  const r = await store.get(COLLECTIONS.CARE_WELLNESS, `${id}_${d}`);
   return r
-    ? { ...JSON.parse(r.data), version: r.version }
+    ? { ...parseObj(r.data, {}), version: r.version }
     : {
         version: 0,
         water: null,
@@ -249,16 +265,22 @@ function wellness(id, d) {
         custom: {},
       };
 }
-function submittedReportRows(id, d, includeDrafts = false) {
-  const reports = repo.all(
-    `SELECT r.entries,r.extras,p.items FROM diet_reports r JOIN diet_plans p ON p.id=r.plan_id WHERE r.user_id=? AND r.date=? ${includeDrafts ? "" : "AND r.submitted_at IS NOT NULL"}`,
-    id,
-    d,
+
+async function submittedReportRows(id, d, includeDrafts = false) {
+  const [userReports, allPlans] = await Promise.all([
+    store.whereEq(COLLECTIONS.DIET_REPORTS, "user_id", id),
+    store.list(COLLECTIONS.DIET_PLANS),
+  ]);
+  const planMap = new Map(allPlans.map((p) => [p.id, p]));
+  const reports = userReports.filter(
+    (r) => r.date === d && (includeDrafts || r.submitted_at),
   );
   const rows = [];
   for (const r of reports) {
-    const items = JSON.parse(r.items);
-    for (const e of JSON.parse(r.entries)) {
+    const p = planMap.get(r.plan_id);
+    if (!p) continue;
+    const items = parseObj(p.items, []);
+    for (const e of parseObj(r.entries, [])) {
       if (e.status === "skipped") continue;
       const item = items.find((i) => i.id === e.id);
       const est =
@@ -279,7 +301,7 @@ function submittedReportRows(id, d, includeDrafts = false) {
         ),
       });
     }
-    for (const e of JSON.parse(r.extras))
+    for (const e of parseObj(r.extras, [])) {
       rows.push({
         id: randomUUID(),
         food: e.food,
@@ -287,152 +309,185 @@ function submittedReportRows(id, d, includeDrafts = false) {
         servings: 1,
         ...Object.fromEntries(keys.map((k) => [k, e[k] ?? null])),
       });
+    }
   }
   return rows;
 }
-care.get("/workspace", (req, res) => {
-  const id = client(req),
-    d = date.parse(req.query.date || today()),
-    p = profile(id),
-    isAdmin = req.user.role === "admin";
-  if (!isAdmin) delete p.private_notes;
-  const excelTargets = planTargetsForDate(id, d);
-  if (excelTargets) {
-    for (const k of keys) {
-      if (p.targets[k] == null) p.targets[k] = excelTargets[k];
+
+care.get("/workspace", async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const d = date.parse(req.query.date || today());
+    const p = await profile(id);
+    const isAdmin = req.user.role === "admin";
+    if (!isAdmin) delete p.private_notes;
+    const excelTargets = await planTargetsForDate(id, d);
+    if (excelTargets) {
+      for (const k of keys) {
+        if (p.targets[k] == null) p.targets[k] = excelTargets[k];
+      }
     }
-  }
-  let c = chart(id, d, isAdmin);
-  if (c && excelTargets) {
-    for (const k of keys) {
-      if (c.targets[k] == null) c.targets[k] = excelTargets[k];
+    let c = await chart(id, d, isAdmin);
+    if (c && excelTargets) {
+      for (const k of keys) {
+        if (c.targets[k] == null) c.targets[k] = excelTargets[k];
+      }
     }
-  }
-  if (!c) {
-    const autoRows = submittedReportRows(id, d, true);
-    if (autoRows.length || excelTargets) {
-      c = {
-        version: 0,
-        rows: autoRows.slice(0, 100),
-        targets: { ...p.targets },
-        note: "",
-        published: autoRows.length > 0,
-      };
+    if (!c) {
+      const autoRows = await submittedReportRows(id, d, true);
+      if (autoRows.length || excelTargets) {
+        c = {
+          version: 0,
+          rows: autoRows.slice(0, 100),
+          targets: { ...p.targets },
+          note: "",
+          published: autoRows.length > 0,
+        };
+      }
     }
+    const [allFiles, allCharts, userRecipients, allPlans, w] = await Promise.all([
+      store.whereEq(COLLECTIONS.CARE_FILES, "user_id", id),
+      store.whereEq(COLLECTIONS.CARE_CHARTS, "user_id", id),
+      store.whereEq(COLLECTIONS.DIET_RECIPIENTS, "user_id", id),
+      store.list(COLLECTIONS.DIET_PLANS),
+      wellness(id, d),
+    ]);
+
+    const files = allFiles
+      .filter((f) => isAdmin || f.shared || f.uploaded_by === id)
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .map(({ bytes_base64: _b, disk_path: _dp, ...meta }) => meta);
+
+    const history = allCharts
+      .filter((ch) => isAdmin || ch.published)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)))
+      .slice(0, 90)
+      .map((ch) => ({ date: ch.date, published: ch.published }));
+
+    const recPlanIds = new Set(userRecipients.map((r) => r.plan_id));
+    const plans = allPlans
+      .filter((pl) => recPlanIds.has(pl.id) && pl.status === "published")
+      .sort((a, b) => String(b.week).localeCompare(String(a.week)))
+      .map((pl) => ({ id: pl.id, title: pl.title, week: pl.week }));
+
+    res.json({
+      profile: p,
+      chart: c,
+      totals: c ? totals(c.rows) : null,
+      wellness: w,
+      files,
+      history,
+      plans,
+      week_number: weekNumber(p.joined, d),
+    });
+  } catch (err) {
+    next(err);
   }
-  const files = repo.all(
-    `SELECT id,name,mime,kind,shared,week,title,created_at FROM care_files WHERE user_id=? ${isAdmin ? "" : "AND (shared=1 OR uploaded_by=?)"} ORDER BY created_at DESC`,
-    id,
-    ...(isAdmin ? [] : [id]),
-  );
-  const history = repo.all(
-    `SELECT date,published FROM care_charts WHERE user_id=? ${isAdmin ? "" : "AND published=1"} ORDER BY date DESC LIMIT 90`,
-    id,
-  );
-  const plans = repo.all(
-    `SELECT p.id,p.title,p.week FROM diet_plans p JOIN diet_recipients r ON r.plan_id=p.id WHERE r.user_id=? AND p.status='published' ORDER BY p.week DESC`,
-    id,
-  );
-  res.json({
-    profile: p,
-    chart: c,
-    totals: c ? totals(c.rows) : null,
-    wellness: wellness(id, d),
-    files,
-    history,
-    plans,
-    week_number: weekNumber(p.joined, d),
-  });
 });
+
 // Copy only explicitly recorded nutrition; never promote analytics estimates to actual intake.
-care.get("/report-rows", admin, (req, res) => {
-  const id = client(req),
-    d = date.parse(req.query.date);
-  const rows = submittedReportRows(id, d);
-  ensure(
-    rows.length,
-    404,
-    "No submitted meal report for this client and date",
-  );
-  ensure(
-    rows.length <= 100,
-    400,
-    "This meal report has more than 100 foods. Enter a shorter chart manually.",
-  );
-  res.json({ rows });
+care.get("/report-rows", admin, async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const d = date.parse(req.query.date);
+    const rows = await submittedReportRows(id, d);
+    ensure(
+      rows.length,
+      404,
+      "No submitted meal report for this client and date",
+    );
+    ensure(
+      rows.length <= 100,
+      400,
+      "This meal report has more than 100 foods. Enter a shorter chart manually.",
+    );
+    res.json({ rows });
+  } catch (err) {
+    next(err);
+  }
 });
-care.put("/profile", admin, (req, res) => {
-  const id = client(req),
-    b = profileSchema.parse(req.body);
-  repo.transaction(() => {
-    const p = profile(id);
+
+care.put("/profile", admin, async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const b = profileSchema.parse(req.body);
+    const p = await profile(id);
     ensure(
       p.version === b.version,
       409,
       "Profile changed elsewhere. Reload before saving.",
     );
     const { version, ...data } = b;
-    repo.run(
-      "INSERT INTO care_profiles VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data,version=excluded.version",
+    await store.set(COLLECTIONS.CARE_PROFILES, id, {
       id,
-      JSON.stringify(data),
-      version + 1,
-    );
-  });
-  res.json({ ok: true });
+      user_id: id,
+      data,
+      version: version + 1,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });
-care.put("/chart", admin, (req, res) => {
-  const id = client(req),
-    d = date.parse(req.query.date),
-    b = chartSchema.parse(req.body);
-  repo.transaction(() => {
-    const old = chart(id, d, true);
+
+care.put("/chart", admin, async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const d = date.parse(req.query.date);
+    const b = chartSchema.parse(req.body);
+    const old = await chart(id, d, true);
     ensure(
       (old?.version || 0) === b.version,
       409,
       "Chart changed elsewhere. Reload before saving.",
     );
     const { version, publish, ...data } = b;
-    repo.run(
-      "INSERT INTO care_charts VALUES (?,?,?,?,?) ON CONFLICT(user_id,date) DO UPDATE SET data=excluded.data,published=excluded.published,version=excluded.version",
-      id,
-      d,
-      JSON.stringify(data),
-      publish ? 1 : 0,
-      version + 1,
-    );
-  });
-  res.json({ ok: true });
+    await store.set(COLLECTIONS.CARE_CHARTS, `${id}_${d}`, {
+      id: `${id}_${d}`,
+      user_id: id,
+      date: d,
+      data,
+      published: publish ? 1 : 0,
+      version: version + 1,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });
-care.put("/wellness", (req, res) => {
-  const id = client(req),
-    d = date.parse(req.query.date),
-    b = wellnessSchema.parse(req.body);
-  ensure(d <= today(), 400, "Future check-ins cannot be saved");
-  const allowed = new Set(profile(id).fields.map((f) => f.id));
-  ensure(
-    Object.keys(b.custom).every((k) => allowed.has(k)),
-    400,
-    "Unknown tracking field; reload this page",
-  );
-  repo.transaction(() => {
-    const old = wellness(id, d);
+
+care.put("/wellness", async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const d = date.parse(req.query.date);
+    const b = wellnessSchema.parse(req.body);
+    ensure(d <= today(), 400, "Future check-ins cannot be saved");
+    const allowed = new Set((await profile(id)).fields.map((f) => f.id));
+    ensure(
+      Object.keys(b.custom).every((k) => allowed.has(k)),
+      400,
+      "Unknown tracking field; reload this page",
+    );
+    const old = await wellness(id, d);
     ensure(
       old.version === b.version,
       409,
       "Check-in changed elsewhere. Reload before saving.",
     );
     const { version, ...data } = b;
-    repo.run(
-      "INSERT INTO care_wellness VALUES (?,?,?,?) ON CONFLICT(user_id,date) DO UPDATE SET data=excluded.data,version=excluded.version",
-      id,
-      d,
-      JSON.stringify(data),
-      version + 1,
-    );
-  });
-  res.json({ ok: true });
+    await store.set(COLLECTIONS.CARE_WELLNESS, `${id}_${d}`, {
+      id: `${id}_${d}`,
+      user_id: id,
+      date: d,
+      data,
+      version: version + 1,
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
 });
+
 const formats = {
   pdf: "application/pdf",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -441,180 +496,212 @@ const formats = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
 };
-care.post("/files", async (req, res) => {
-  const id = client(req);
-  const b = z
-    .object({
-      name: z.string().min(1).max(200),
-      base64: z.string().min(1).max(5600000),
-      kind: z.enum(["reference", "lab", "weekly"]),
-      title: short.min(1),
-      shared: z.boolean().default(false),
-      week: z.number().int().min(1).max(1000).nullable().default(null),
-    })
-    .parse(req.body);
-  const coach = req.user.role === "admin";
-  ensure(coach || b.kind === "lab", 403, "Clients may upload lab reports only");
-  ensure(
-    !b.shared || (coach && b.kind === "weekly"),
-    400,
-    "Only weekly plans can be shared",
-  );
-  ensure(b.kind !== "weekly" || b.week != null, 400, "Enter the week number");
-  const name = b.name.replace(/[\\/\r\n\x00-\x1f]/g, "_");
-  const ext = name.split(".").pop().toLowerCase();
-  ensure(formats[ext], 400, "Use PDF, DOCX, XLSX, JPG or PNG");
-  const bytes = Buffer.from(b.base64, "base64");
-  ensure(
-    bytes.length > 0 && bytes.length <= 4 * 1024 * 1024,
-    400,
-    "File must be 4 MB or smaller",
-  );
-  let valid = false;
-  if (ext === "pdf") valid = bytes.subarray(0, 5).toString() === "%PDF-";
-  if (ext === "png")
-    valid = bytes
-      .subarray(0, 8)
-      .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  if (["jpg", "jpeg"].includes(ext))
-    valid = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
-  if (["docx", "xlsx"].includes(ext)) {
-    try {
-      const zip = await unzipper.Open.buffer(bytes);
-      valid =
-        zip.files.length <= 1000 &&
-        zip.files.reduce((s, f) => s + f.uncompressedSize, 0) <=
-          30 * 1024 * 1024 &&
-        zip.files.some(
-          (f) =>
-            f.path ===
-            (ext === "docx" ? "word/document.xml" : "xl/workbook.xml"),
-        );
-    } catch {
-      valid = false;
+
+care.post("/files", async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const b = z
+      .object({
+        name: z.string().min(1).max(200),
+        base64: z.string().min(1).max(5600000),
+        kind: z.enum(["reference", "lab", "weekly"]),
+        title: short.min(1),
+        shared: z.boolean().default(false),
+        week: z.number().int().min(1).max(1000).nullable().default(null),
+      })
+      .parse(req.body);
+    const coach = req.user.role === "admin";
+    ensure(coach || b.kind === "lab", 403, "Clients may upload lab reports only");
+    ensure(
+      !b.shared || (coach && b.kind === "weekly"),
+      400,
+      "Only weekly plans can be shared",
+    );
+    ensure(b.kind !== "weekly" || b.week != null, 400, "Enter the week number");
+    const name = b.name.replace(/[\\/\r\n\x00-\x1f]/g, "_");
+    const ext = name.split(".").pop().toLowerCase();
+    ensure(formats[ext], 400, "Use PDF, DOCX, XLSX, JPG or PNG");
+    const bytes = Buffer.from(b.base64, "base64");
+    ensure(
+      bytes.length > 0 && bytes.length <= 4 * 1024 * 1024,
+      400,
+      "File must be 4 MB or smaller",
+    );
+    let valid = false;
+    if (ext === "pdf") valid = bytes.subarray(0, 5).toString() === "%PDF-";
+    if (ext === "png")
+      valid = bytes
+        .subarray(0, 8)
+        .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    if (["jpg", "jpeg"].includes(ext))
+      valid = bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+    if (["docx", "xlsx"].includes(ext)) {
+      try {
+        const zip = await unzipper.Open.buffer(bytes);
+        valid =
+          zip.files.length <= 1000 &&
+          zip.files.reduce((s, f) => s + f.uncompressedSize, 0) <=
+            30 * 1024 * 1024 &&
+          zip.files.some(
+            (f) =>
+              f.path ===
+              (ext === "docx" ? "word/document.xml" : "xl/workbook.xml"),
+          );
+      } catch {
+        valid = false;
+      }
     }
+    ensure(valid, 400, "File contents do not match its type");
+    const fileId = randomUUID();
+    const record = {
+      id: fileId,
+      user_id: id,
+      name,
+      mime: formats[ext],
+      kind: b.kind,
+      shared: coach && b.shared ? 1 : 0,
+      week: b.week,
+      title: b.title,
+      uploaded_by: req.user.id,
+      created_at: new Date().toISOString(),
+    };
+    if (bytes.length <= 650 * 1024 || !store.isLiveFirestore) {
+      record.bytes_base64 = bytes.toString("base64");
+    } else {
+      const dir = path.join(getUploadDir(), "care-files");
+      mkdirSync(dir, { recursive: true });
+      const diskPath = path.join(dir, fileId);
+      writeFileSync(diskPath, bytes);
+      record.disk_path = diskPath;
+    }
+    await store.set(COLLECTIONS.CARE_FILES, fileId, record);
+    res.status(201).json({ id: fileId });
+  } catch (err) {
+    next(err);
   }
-  ensure(valid, 400, "File contents do not match its type");
-  const fileId = randomUUID();
-  repo.run(
-    "INSERT INTO care_files VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-    fileId,
-    id,
-    name,
-    formats[ext],
-    b.kind,
-    coach && b.shared ? 1 : 0,
-    b.week,
-    b.title,
-    bytes,
-    req.user.id,
-    new Date().toISOString(),
-  );
-  res.status(201).json({ id: fileId });
 });
-care.get("/files/:id", (req, res) => {
-  const f = repo.one("SELECT * FROM care_files WHERE id=?", req.params.id);
-  ensure(
-    f &&
-      (req.user.role === "admin" ||
-        (f.user_id === req.user.id &&
-          (f.shared || f.uploaded_by === req.user.id))),
-    404,
-    "File not found",
-  );
-  res
-    .set({
-      "Content-Type": f.mime,
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`,
-      "X-Content-Type-Options": "nosniff",
-    })
-    .send(Buffer.from(f.bytes));
+
+care.get("/files/:id", async (req, res, next) => {
+  try {
+    const f = await store.get(COLLECTIONS.CARE_FILES, req.params.id);
+    ensure(
+      f &&
+        (req.user.role === "admin" ||
+          (f.user_id === req.user.id &&
+            (f.shared || f.uploaded_by === req.user.id))),
+      404,
+      "File not found",
+    );
+    const buf = f.bytes_base64
+      ? Buffer.from(f.bytes_base64, "base64")
+      : f.disk_path && existsSync(f.disk_path)
+        ? readFileSync(f.disk_path)
+        : null;
+    ensure(buf, 404, "File contents not found");
+    res
+      .set({
+        "Content-Type": f.mime,
+        "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+        "X-Content-Type-Options": "nosniff",
+      })
+      .send(buf);
+  } catch (err) {
+    next(err);
+  }
 });
-care.get("/chart.xlsx", async (req, res) => {
-  const id = client(req),
-    d = date.parse(req.query.date),
-    c = chart(id, d, req.user.role === "admin");
-  ensure(c, 404, "No available daily chart");
-  const p = profile(id),
-    w = wellness(id, d),
-    sum = totals(c.rows),
-    wb = new ExcelJS.Workbook(),
-    s = wb.addWorksheet("Daily food chart");
-  const name = repo.one("SELECT name FROM users WHERE id=?", id).name;
-  s.addRow(["ChatHeal · Daily nutrition", name, d]);
-  s.addRow(["Week", weekNumber(p.joined, d) ?? "Joining date not set"]);
-  s.addRow([
-    "Food",
-    "Portion",
-    "Servings",
-    "Energy (kcal)",
-    "Protein (g)",
-    "Fat (g)",
-    "Carbs (g)",
-    "Fibre (g)",
-  ]);
-  for (const r of c.rows)
+
+care.get("/chart.xlsx", async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const d = date.parse(req.query.date);
+    const c = await chart(id, d, req.user.role === "admin");
+    ensure(c, 404, "No available daily chart");
+    const [p, w, userRow] = await Promise.all([
+      profile(id),
+      wellness(id, d),
+      store.get(COLLECTIONS.USERS, id),
+    ]);
+    const sum = totals(c.rows);
+    const wb = new ExcelJS.Workbook();
+    const s = wb.addWorksheet("Daily food chart");
+    const name = userRow?.name || "Client";
+    s.addRow(["ChatHeal · Daily nutrition", name, d]);
+    s.addRow(["Week", weekNumber(p.joined, d) ?? "Joining date not set"]);
     s.addRow([
-      r.food,
-      r.portion,
-      r.servings,
+      "Food",
+      "Portion",
+      "Servings",
+      "Energy (kcal)",
+      "Protein (g)",
+      "Fat (g)",
+      "Carbs (g)",
+      "Fibre (g)",
+    ]);
+    for (const r of c.rows)
+      s.addRow([
+        r.food,
+        r.portion,
+        r.servings,
+        ...keys.map((k) =>
+          r[k] == null ? null : Math.round(r[k] * r.servings * 100) / 100,
+        ),
+      ]);
+    s.addRow(["Actual intake", "", "", ...keys.map((k) => sum[k])]);
+    s.addRow([
+      "Daily target",
+      "",
+      "",
       ...keys.map((k) =>
-        r[k] == null ? null : Math.round(r[k] * r.servings * 100) / 100,
+        k === "calories" && c.targets.calories_min != null
+          ? `${c.targets.calories_min} – ${c.targets.calories ?? "not set"}`
+          : c.targets[k],
       ),
     ]);
-  s.addRow(["Actual intake", "", "", ...keys.map((k) => sum[k])]);
-  s.addRow([
-    "Daily target",
-    "",
-    "",
-    ...keys.map((k) =>
-      k === "calories" && c.targets.calories_min != null
-        ? `${c.targets.calories_min} – ${c.targets.calories ?? "not set"}`
-        : c.targets[k],
-    ),
-  ]);
-  s.addRow([
-    "Remaining to target (negative = over)",
-    "",
-    "",
-    ...keys.map((k) =>
-      sum[k] == null || c.targets[k] == null
-        ? null
-        : Math.round((c.targets[k] - sum[k]) * 100) / 100,
-    ),
-  ]);
-  s.addRow(["Coach note", c.note]);
-  s.addRow(["Hydration (L)", w.water, "Target (L)", c.targets.water]);
-  s.addRow([
-    "Sleep",
-    w.sleep,
-    "Wake-up",
-    w.wake,
-    "Night awakenings",
-    w.awakenings,
-  ]);
-  s.addRow(["Fitness focus", w.fitness, "Duration (minutes)", w.minutes]);
-  for (const f of p.fields) s.addRow([f.label, w.custom[f.id] || ""]);
-  s.addRow([
-    "Blank nutrient = not recorded. Calorie balance uses the upper target.",
-  ]);
-  s.columns.forEach((col, i) => {
-    col.width = i === 0 ? 42 : 23;
-    col.alignment = { wrapText: true, vertical: "top" };
-  });
-  for (const n of [1, 3]) {
-    s.getRow(n).font = { bold: true, color: { argb: "FFFFFFFF" } };
-    s.getRow(n).fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: "FF0D7261" },
-    };
+    s.addRow([
+      "Remaining to target (negative = over)",
+      "",
+      "",
+      ...keys.map((k) =>
+        sum[k] == null || c.targets[k] == null
+          ? null
+          : Math.round((c.targets[k] - sum[k]) * 100) / 100,
+      ),
+    ]);
+    s.addRow(["Coach note", c.note]);
+    s.addRow(["Hydration (L)", w.water, "Target (L)", c.targets.water]);
+    s.addRow([
+      "Sleep",
+      w.sleep,
+      "Wake-up",
+      w.wake,
+      "Night awakenings",
+      w.awakenings,
+    ]);
+    s.addRow(["Fitness focus", w.fitness, "Duration (minutes)", w.minutes]);
+    for (const f of p.fields) s.addRow([f.label, w.custom[f.id] || ""]);
+    s.addRow([
+      "Blank nutrient = not recorded. Calorie balance uses the upper target.",
+    ]);
+    s.columns.forEach((col, i) => {
+      col.width = i === 0 ? 42 : 23;
+      col.alignment = { wrapText: true, vertical: "top" };
+    });
+    for (const n of [1, 3]) {
+      s.getRow(n).font = { bold: true, color: { argb: "FFFFFFFF" } };
+      s.getRow(n).fill = {
+        type: "pattern",
+        pattern: "solid",
+        fgColor: { argb: "FF0D7261" },
+      };
+    }
+    s.views = [{ state: "frozen", ySplit: 3 }];
+    res
+      .set({
+        "Content-Type": formats.xlsx,
+        "Content-Disposition": `attachment; filename="ChatHeal-chart-${d}.xlsx"`,
+      })
+      .send(Buffer.from(await wb.xlsx.writeBuffer()));
+  } catch (err) {
+    next(err);
   }
-  s.views = [{ state: "frozen", ySplit: 3 }];
-  res
-    .set({
-      "Content-Type": formats.xlsx,
-      "Content-Disposition": `attachment; filename="ChatHeal-chart-${d}.xlsx"`,
-    })
-    .send(Buffer.from(await wb.xlsx.writeBuffer()));
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { repo } from "../repositories/portal.repository.js";
+import { COLLECTIONS, store } from "../database/firestore.js";
 
 export const HEALTH_CONDITION_CATEGORIES = [
   { key: "pcod", id: "cat-pcod", name: "PCOD / PCOS", aliases: ["pcod", "pcos"] },
@@ -16,41 +16,34 @@ export const HEALTH_CONDITION_CATEGORIES = [
   { key: "other", id: "cat-other", name: "Other Condition", aliases: ["other", "other condition"] },
 ];
 
-export function ensureBuiltInDietCategories() {
+export async function ensureBuiltInDietCategories() {
+  const existing = await store.list(COLLECTIONS.DIET_CATEGORIES);
   for (const c of HEALTH_CONDITION_CATEGORIES) {
-    const byIdOrName = repo.one(
-      "SELECT id FROM diet_categories WHERE id=? OR LOWER(name)=?",
-      c.id,
-      c.name.toLowerCase(),
+    const found = existing.find(
+      (e) =>
+        e.id === c.id ||
+        String(e.name || "").toLowerCase() === c.name.toLowerCase(),
     );
-    if (!byIdOrName) {
-      repo.run(
-        "INSERT OR IGNORE INTO diet_categories(id, name) VALUES (?, ?)",
-        c.id,
-        c.name,
-      );
+    if (!found) {
+      await store.set(COLLECTIONS.DIET_CATEGORIES, c.id, {
+        id: c.id,
+        name: c.name,
+      });
     }
   }
 }
 
-function getOrCreateCategoryByName(name) {
+async function getOrCreateCategoryByName(name) {
   const clean = String(name || "").trim().slice(0, 80);
   if (!clean) return null;
-  const existing = repo.one(
-    "SELECT id FROM diet_categories WHERE LOWER(name)=?",
-    clean.toLowerCase(),
+  const all = await store.list(COLLECTIONS.DIET_CATEGORIES);
+  const existing = all.find(
+    (c) => String(c.name || "").toLowerCase() === clean.toLowerCase(),
   );
   if (existing) return existing.id;
   const id = randomUUID();
-  repo.run(
-    "INSERT OR IGNORE INTO diet_categories(id, name) VALUES (?, ?)",
-    id,
-    clean,
-  );
-  return repo.one(
-    "SELECT id FROM diet_categories WHERE LOWER(name)=?",
-    clean.toLowerCase(),
-  )?.id || id;
+  await store.set(COLLECTIONS.DIET_CATEGORIES, id, { id, name: clean });
+  return id;
 }
 
 function matchConditionEntry(rawToken) {
@@ -63,9 +56,9 @@ function matchConditionEntry(rawToken) {
   return null;
 }
 
-export function resolveCategoryIdFromAssessment(raw) {
+export async function resolveCategoryIdFromAssessment(raw) {
   if (!raw || typeof raw !== "object") return null;
-  ensureBuiltInDietCategories();
+  await ensureBuiltInDietCategories();
 
   let tokens = [];
   if (Array.isArray(raw.healthConditions)) {
@@ -73,7 +66,11 @@ export function resolveCategoryIdFromAssessment(raw) {
   } else if (typeof raw.healthConditions === "string") {
     tokens = raw.healthConditions.split(/[,;]+/);
   }
-  if (!tokens.length && typeof raw.otherCondition === "string" && raw.otherCondition.trim()) {
+  if (
+    !tokens.length &&
+    typeof raw.otherCondition === "string" &&
+    raw.otherCondition.trim()
+  ) {
     tokens = ["other"];
   }
   if (!tokens.length) return null;
@@ -83,26 +80,32 @@ export function resolveCategoryIdFromAssessment(raw) {
   const chosen = specific || matches[0];
   if (!chosen) return null;
 
-  if (chosen.key === "other" && typeof raw.otherCondition === "string" && raw.otherCondition.trim()) {
-    return getOrCreateCategoryByName(raw.otherCondition.trim());
+  if (
+    chosen.key === "other" &&
+    typeof raw.otherCondition === "string" &&
+    raw.otherCondition.trim()
+  ) {
+    return await getOrCreateCategoryByName(raw.otherCondition.trim());
   }
 
-  const row = repo.one(
-    "SELECT id FROM diet_categories WHERE id=? OR LOWER(name)=?",
-    chosen.id,
-    chosen.name.toLowerCase(),
+  const all = await store.list(COLLECTIONS.DIET_CATEGORIES);
+  const row = all.find(
+    (c) =>
+      c.id === chosen.id ||
+      String(c.name || "").toLowerCase() === chosen.name.toLowerCase(),
   );
   return row?.id || null;
 }
 
-export function autoAssignMemberFromAssessment(userId, assessmentData = null, overwrite = false) {
+export async function autoAssignMemberFromAssessment(
+  userId,
+  assessmentData = null,
+  overwrite = false,
+) {
   if (!userId) return null;
-  ensureBuiltInDietCategories();
+  await ensureBuiltInDietCategories();
 
-  const existingMember = repo.one(
-    "SELECT category_id FROM diet_members WHERE user_id=?",
-    userId,
-  );
+  const existingMember = await store.get(COLLECTIONS.DIET_MEMBERS, userId);
   if (!overwrite && existingMember?.category_id) {
     return existingMember.category_id;
   }
@@ -116,57 +119,58 @@ export function autoAssignMemberFromAssessment(userId, assessmentData = null, ov
     }
   }
   if (!dataObj) {
-    const row = repo.one(
-      "SELECT data FROM health_assessments WHERE user_id=?",
-      userId,
-    );
+    const row = await store.get(COLLECTIONS.HEALTH_ASSESSMENTS, userId);
     if (row?.data) {
       try {
-        dataObj = JSON.parse(row.data);
+        dataObj = typeof row.data === "string" ? JSON.parse(row.data) : row.data;
       } catch {}
     }
   }
   if (!dataObj) {
-    const u = repo.one("SELECT email FROM users WHERE id=?", userId);
-    const pub = u?.email
-      ? repo.one(
-          "SELECT data FROM public_assessments WHERE linked_user_id=? OR LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
-          userId,
-          String(u.email).trim().toLowerCase(),
-        )
-      : null;
-    if (pub?.data) {
-      try {
-        dataObj = JSON.parse(pub.data);
-      } catch {}
+    const u = await store.get(COLLECTIONS.USERS, userId);
+    if (u?.email) {
+      const emailLower = String(u.email).trim().toLowerCase();
+      const pubs = await store.find(
+        COLLECTIONS.PUBLIC_ASSESSMENTS,
+        (pa) =>
+          pa.linked_user_id === userId ||
+          String(pa.email || "").trim().toLowerCase() === emailLower,
+      );
+      pubs.sort((a, b) =>
+        String(b.created_at || "").localeCompare(String(a.created_at || "")),
+      );
+      const pub = pubs[0];
+      if (pub?.data) {
+        try {
+          dataObj = typeof pub.data === "string" ? JSON.parse(pub.data) : pub.data;
+        } catch {}
+      }
     }
   }
 
-  const categoryId = resolveCategoryIdFromAssessment(dataObj);
+  const categoryId = await resolveCategoryIdFromAssessment(dataObj);
   if (!categoryId) return existingMember?.category_id || null;
 
-  if (overwrite) {
-    repo.run(
-      "INSERT INTO diet_members(user_id, category_id) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET category_id=excluded.category_id",
-      userId,
-      categoryId,
-    );
-  } else {
-    repo.run(
-      "INSERT OR IGNORE INTO diet_members(user_id, category_id) VALUES (?, ?)",
-      userId,
-      categoryId,
-    );
-  }
+  await store.set(COLLECTIONS.DIET_MEMBERS, userId, {
+    user_id: userId,
+    category_id: categoryId,
+  });
   return categoryId;
 }
 
-export function syncAllUnassignedDietMembers() {
-  ensureBuiltInDietCategories();
-  const unassigned = repo.all(
-    "SELECT u.id FROM users u LEFT JOIN diet_members m ON m.user_id=u.id WHERE u.role='client' AND u.enrolled=1 AND m.category_id IS NULL",
+export async function syncAllUnassignedDietMembers() {
+  await ensureBuiltInDietCategories();
+  const users = await store.list(COLLECTIONS.USERS);
+  const members = await store.list(COLLECTIONS.DIET_MEMBERS);
+  const memberSet = new Set(members.map((m) => m.user_id));
+
+  const unassigned = users.filter(
+    (u) =>
+      u.role === "client" &&
+      Number(u.enrolled ?? 1) === 1 &&
+      !memberSet.has(u.id),
   );
   for (const u of unassigned) {
-    autoAssignMemberFromAssessment(u.id, null, false);
+    await autoAssignMemberFromAssessment(u.id, null, false);
   }
 }

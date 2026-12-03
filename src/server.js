@@ -1,15 +1,16 @@
 import cluster from "node:cluster";
 import os from "node:os";
 import { config } from "./configuration/index.js";
-import { ensureDatabaseStorage } from "./database/bootstrap.js";
+import { store } from "./database/firestore.js";
 
 if (cluster.isPrimary) {
-  ensureDatabaseStorage();
-  if (config.isPersistentStorage) {
-    console.log(`[DB] Using persistent SQLite database: ${config.database}`);
-  } else if (config.production) {
+  if (store.isLiveFirestore) {
+    console.log(
+      `[DB] Firebase Firestore enabled for project: ${config.firebase.projectId}`,
+    );
+  } else {
     console.warn(
-      `[DB] WARNING: Production is using ephemeral storage (${config.database}). Attach a Railway Volume (mount path e.g. /data) or set DATABASE_PATH so client data persists across redeploys.`,
+      "[DB] WARNING: FIREBASE_PROJECT_ID / service account not configured; running with ephemeral in-memory store.",
     );
   }
 }
@@ -37,6 +38,10 @@ if (workerCount > 1 && cluster.isPrimary) {
     cluster.fork();
   });
 } else {
+  const { ensureFirestoreBootstrap } = await import(
+    "./database/bootstrap-firestore.js"
+  );
+  await ensureFirestoreBootstrap();
   const { app } = await import("./app.js");
   const { startGarbageCollector } = await import("./services/gc.service.js");
   if (!cluster.worker || cluster.worker.id === 1) {

@@ -7,8 +7,7 @@ import ExcelJS from "exceljs";
 const temp = mkdtempSync(join(tmpdir(), "care-test-"));
 process.env.DATABASE_PATH = join(temp, "test.sqlite");
 const { app } = await import("../src/app.js");
-const { repo } = await import("../src/repositories/portal.repository.js");
-const { db } = await import("../src/database/client.js");
+const { COLLECTIONS, store } = await import("../src/repositories/portal.repository.js");
 const { hashPassword } = await import("../src/shared/password.js");
 const { totals, weekNumber } = await import("../src/diet/care.js");
 let server,
@@ -31,14 +30,16 @@ const getFile = (id, who) =>
   fetch(base + "/diet/care/files/" + id, { headers: { cookie: cookies[who] } });
 before(async () => {
   for (const id of ["coach", "alice", "bob"])
-    repo.run(
-      "INSERT INTO users(id,name,email,password,role) VALUES (?,?,?,?,?)",
+    await store.set(COLLECTIONS.USERS, id, {
       id,
-      id,
-      id + "@example.com",
-      hashPassword("TestingPassword123!"),
-      id === "coach" ? "admin" : "client",
-    );
+      name: id,
+      email: id + "@example.com",
+      password: hashPassword("TestingPassword123!"),
+      role: id === "coach" ? "admin" : "client",
+      goal: 2000,
+      active: 1,
+      enrolled: 1,
+    });
   server = app.listen(0);
   await new Promise((r) => server.once("listening", r));
   base = "http://127.0.0.1:" + server.address().port + "/api";
@@ -56,7 +57,7 @@ before(async () => {
 });
 after(async () => {
   await new Promise((r) => server.close(r));
-  db.close();
+  await store.clearTestMemory();
   rmSync(temp, { recursive: true });
 });
 test("care workflow preserves privacy, calculates charts, accepts check-ins and exports", async () => {
@@ -284,30 +285,28 @@ test("copy submitted meals uses recorded values and excludes skipped foods", asy
     (await call("/report-rows" + q, "GET", null, "alice")).status,
     403,
   );
-  repo.run(
-    "INSERT INTO diet_categories VALUES (?,?)",
-    "copy-category",
-    "Copy test",
-  );
-  repo.run(
-    "INSERT INTO diet_plans(id,category_id,category_name,week,title,items,created_by) VALUES (?,?,?,?,?,?,?)",
-    "copy-plan",
-    "copy-category",
-    "Copy test",
-    "2026-11-09",
-    "Copy plan",
-    JSON.stringify([
+  await store.set(COLLECTIONS.DIET_CATEGORIES, "copy-category", {
+    id: "copy-category",
+    name: "Copy test",
+  });
+  await store.set(COLLECTIONS.DIET_PLANS, "copy-plan", {
+    id: "copy-plan",
+    category_id: "copy-category",
+    category_name: "Copy test",
+    week: "2026-11-09",
+    title: "Copy plan",
+    items: [
       { id: "a", food: "Original meal", planned: "100 g" },
       { id: "b", food: "Skipped", planned: "50 g" },
-    ]),
-    "coach",
-  );
-  repo.run(
-    "INSERT INTO diet_reports VALUES (?,?,?,?,?,?,?)",
-    "copy-plan",
-    "alice",
-    day,
-    JSON.stringify([
+    ],
+    created_by: "coach",
+  });
+  await store.set(COLLECTIONS.DIET_REPORTS, `copy-plan_alice_${day}`, {
+    id: `copy-plan_alice_${day}`,
+    plan_id: "copy-plan",
+    user_id: "alice",
+    date: day,
+    entries: [
       {
         id: "a",
         status: "changed",
@@ -318,13 +317,13 @@ test("copy submitted meals uses recorded values and excludes skipped foods", asy
         protein: null,
       },
       { id: "b", status: "skipped", calories: 50 },
-    ]),
-    JSON.stringify([
+    ],
+    extras: [
       { food: "Extra fruit", quantity: 1, unit: "piece", calories: 80 },
-    ]),
-    new Date().toISOString(),
-    new Date().toISOString(),
-  );
+    ],
+    submitted_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  });
   const result = await call("/report-rows" + q);
   assert.equal(result.status, 200);
   assert.equal(result.body.rows.length, 2);

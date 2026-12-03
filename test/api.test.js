@@ -7,7 +7,7 @@ const temp = mkdtempSync(join(tmpdir(), "chatheal-test-"));
 process.env.DATABASE_PATH = join(temp, "test.sqlite");
 const { app } = await import("../src/app.js");
 const { service } = await import("../src/services/portal.service.js");
-const { repo } = await import("../src/repositories/portal.repository.js");
+const { COLLECTIONS, store } = await import("../src/repositories/portal.repository.js");
 const { hashPassword } = await import("../src/shared/password.js");
 let server, base, clientCookie, coachCookie, otherCookie, slotId, bookingId;
 async function req(path, method = "GET", body, cookie) {
@@ -26,44 +26,44 @@ async function req(path, method = "GET", body, cookie) {
   };
 }
 before(async () => {
-  repo.run(
-    "INSERT INTO users(id,name,email,password,role) VALUES (?,?,?,?,?)",
-    "coach",
-    "Coach",
-    "coach@test.com",
-    hashPassword("TestPassword123!"),
-    "admin",
-  );
-  service.createClient({
+  await store.set(COLLECTIONS.USERS, "coach", {
+    id: "coach",
+    name: "Coach",
+    email: "coach@test.com",
+    password: hashPassword("TestPassword123!"),
+    role: "admin",
+    goal: 2000,
+    active: 1,
+    enrolled: 1,
+  });
+  await service.createClient({
     name: "First Client",
     email: "client@test.com",
     password: "TestPassword123!",
     goal: 2000,
   });
-  service.createClient({
+  await service.createClient({
     name: "Second Client",
     email: "other@test.com",
     password: "TestPassword123!",
     goal: 1800,
   });
-  repo.run(
-    "INSERT INTO foods VALUES (?,?,?,?,?,?,?)",
-    "food",
-    "Test rice",
-    130,
-    2.7,
-    28,
-    0.3,
-    "test",
-  );
+  await store.set(COLLECTIONS.FOODS, "food", {
+    id: "food",
+    name: "Test rice",
+    calories: 130,
+    protein: 2.7,
+    carbs: 28,
+    fat: 0.3,
+    source: "test",
+  });
   server = app.listen(0);
   await new Promise((r) => server.once("listening", r));
   base = "http://127.0.0.1:" + server.address().port + "/api";
 });
 after(async () => {
   await new Promise((r) => server.close(r));
-  const { db } = await import("../src/database/client.js");
-  db.close();
+  await store.clearTestMemory();
   rmSync(temp, { recursive: true });
 });
 test("authenticated wellness workflow with isolation and booking collision protection", async () => {

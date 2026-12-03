@@ -1,4 +1,4 @@
-import { repo } from "../repositories/portal.repository.js";
+import { COLLECTIONS, store } from "../database/firestore.js";
 
 const rooms = new Map();
 let seqCounter = 0;
@@ -25,7 +25,7 @@ function pruneRoom(room) {
 }
 
 export const rtcService = {
-  join(sessionId, user, peerId) {
+  async join(sessionId, user, peerId) {
     const room = getRoom(sessionId);
     pruneRoom(room);
     room.peers.set(peerId, {
@@ -37,36 +37,56 @@ export const rtcService = {
     });
 
     let expectedClients = [];
+    const users = await store.list(COLLECTIONS.USERS);
     if (user.role === "admin") {
-      const session = repo.one(
-        "SELECT client_id, category_id FROM live_sessions WHERE id=?",
-        sessionId,
-      );
+      const session = await store.get(COLLECTIONS.LIVE_SESSIONS, sessionId);
       if (session) {
-        expectedClients = repo.all(
-          `SELECT DISTINCT u.id, u.name, u.email
-           FROM users u
-           LEFT JOIN live_session_recipients r ON r.user_id = u.id AND r.session_id = ?
-           LEFT JOIN diet_members dm ON dm.user_id = u.id AND dm.category_id = ?
-           WHERE u.role = 'client' AND u.active = 1
-             AND (r.session_id IS NOT NULL OR u.id = ? OR (? != '' AND dm.category_id IS NOT NULL))
-           ORDER BY u.name`,
+        const recipients = await store.whereEq(
+          COLLECTIONS.LIVE_SESSION_RECIPIENTS,
+          "session_id",
           sessionId,
-          session.category_id || "",
-          session.client_id || "",
-          session.category_id || "",
         );
+        const recipientIds = new Set(recipients.map((r) => r.user_id));
+        const members = session.category_id
+          ? await store.whereEq(
+              COLLECTIONS.DIET_MEMBERS,
+              "category_id",
+              session.category_id,
+            )
+          : [];
+        const catMemberIds = new Set(members.map((m) => m.user_id));
+
+        expectedClients = users
+          .filter(
+            (u) =>
+              u.role === "client" &&
+              Number(u.active) === 1 &&
+              (recipientIds.has(u.id) ||
+                u.id === session.client_id ||
+                (session.category_id && catMemberIds.has(u.id))),
+          )
+          .map((u) => ({ id: u.id, name: u.name, email: u.email }))
+          .sort((a, b) => a.name.localeCompare(b.name));
       }
       if (!expectedClients.length) {
-        expectedClients = repo.all(
-          "SELECT id, name, email FROM users WHERE role='client' AND active=1 AND enrolled=1 ORDER BY name",
-        );
+        expectedClients = users
+          .filter(
+            (u) =>
+              u.role === "client" &&
+              Number(u.active) === 1 &&
+              Number(u.enrolled ?? 1) === 1,
+          )
+          .map((u) => ({ id: u.id, name: u.name, email: u.email }))
+          .sort((a, b) => a.name.localeCompare(b.name));
       }
     }
 
-    const coach = repo.one(
-      "SELECT id, name, email FROM users WHERE role='admin' AND active=1 LIMIT 1",
-    ) || { id: "coach", name: "Sujitha C.", email: "sujitha@gmail.com" };
+    const coachRow = users.find(
+      (u) => u.role === "admin" && Number(u.active) === 1,
+    );
+    const coach = coachRow
+      ? { id: coachRow.id, name: coachRow.name, email: coachRow.email }
+      : { id: "coach", name: "Sujitha C.", email: "sujitha@gmail.com" };
 
     return {
       peers: Array.from(room.peers.values()),

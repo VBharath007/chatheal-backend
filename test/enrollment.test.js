@@ -8,7 +8,7 @@ const temp = mkdtempSync(join(tmpdir(), "chatheal-enroll-"));
 process.env.DATABASE_PATH = join(temp, "enroll.sqlite");
 
 const { app } = await import("../src/app.js");
-const { repo } = await import("../src/repositories/portal.repository.js");
+const { COLLECTIONS, store } = await import("../src/repositories/portal.repository.js");
 const { hashPassword } = await import("../src/shared/password.js");
 
 let server, base, coachCookie;
@@ -30,14 +30,16 @@ async function req(path, method = "GET", body, cookie) {
 }
 
 before(async () => {
-  repo.run(
-    "INSERT INTO users(id,name,email,password,role) VALUES (?,?,?,?,?)",
-    "coach",
-    "Coach",
-    "coach@test.com",
-    hashPassword("TestPassword123!"),
-    "admin",
-  );
+  await store.set(COLLECTIONS.USERS, "coach", {
+    id: "coach",
+    name: "Coach",
+    email: "coach@test.com",
+    password: hashPassword("TestPassword123!"),
+    role: "admin",
+    goal: 2000,
+    active: 1,
+    enrolled: 1,
+  });
   server = app.listen(0);
   await new Promise((r) => server.once("listening", r));
   base = "http://127.0.0.1:" + server.address().port + "/api";
@@ -51,8 +53,7 @@ before(async () => {
 
 after(async () => {
   await new Promise((r) => server.close(r));
-  const { db } = await import("../src/database/client.js");
-  db.close();
+  await store.clearTestMemory();
   rmSync(temp, { recursive: true, force: true });
 });
 

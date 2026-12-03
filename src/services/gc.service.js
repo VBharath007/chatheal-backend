@@ -1,4 +1,4 @@
-import { repo } from "../repositories/portal.repository.js";
+import { COLLECTIONS, store } from "../database/firestore.js";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
@@ -15,7 +15,7 @@ let lastRunMs = 0;
  * Automatically deletes expired live sessions, slots, appointments,
  * and auth sessions whose scheduled time + duration passed >= 1 hour ago.
  */
-export function runGarbageCollection(force = false, nowMs = Date.now()) {
+export async function runGarbageCollection(force = false, nowMs = Date.now()) {
   if (!force && nowMs - lastRunMs < 15000) {
     return null;
   }
@@ -27,30 +27,36 @@ export function runGarbageCollection(force = false, nowMs = Date.now()) {
   let deletedSessions = 0;
 
   try {
-    repo.transaction(() => {
-      const liveRows = repo.all(
-        "SELECT id, starts_at, minutes FROM live_sessions",
-      );
-      for (const s of liveRows) {
-        if (isPastByOneHour(s.starts_at, s.minutes, nowMs)) {
-          const r = repo.run("DELETE FROM live_sessions WHERE id=?", s.id);
-          deletedLiveSessions += Number(r?.changes || 0);
+    const liveRows = await store.list(COLLECTIONS.LIVE_SESSIONS);
+    for (const s of liveRows) {
+      if (isPastByOneHour(s.starts_at, s.minutes, nowMs)) {
+        await store.removeWhere(
+          COLLECTIONS.LIVE_SESSION_RECIPIENTS,
+          (r) => r.session_id === s.id,
+        );
+        if (await store.remove(COLLECTIONS.LIVE_SESSIONS, s.id)) {
+          deletedLiveSessions += 1;
         }
       }
+    }
 
-      const slotRows = repo.all("SELECT id, starts_at, minutes FROM slots");
-      for (const sl of slotRows) {
-        if (isPastByOneHour(sl.starts_at, sl.minutes, nowMs)) {
-          const ap = repo.run("DELETE FROM appointments WHERE slot_id=?", sl.id);
-          deletedAppointments += Number(ap?.changes || 0);
-          const sr = repo.run("DELETE FROM slots WHERE id=?", sl.id);
-          deletedSlots += Number(sr?.changes || 0);
+    const slotRows = await store.list(COLLECTIONS.SLOTS);
+    for (const sl of slotRows) {
+      if (isPastByOneHour(sl.starts_at, sl.minutes, nowMs)) {
+        deletedAppointments += await store.removeWhere(
+          COLLECTIONS.APPOINTMENTS,
+          (a) => a.slot_id === sl.id,
+        );
+        if (await store.remove(COLLECTIONS.SLOTS, sl.id)) {
+          deletedSlots += 1;
         }
       }
+    }
 
-      const sessRes = repo.run("DELETE FROM sessions WHERE expires<?", nowMs);
-      deletedSessions += Number(sessRes?.changes || 0);
-    });
+    deletedSessions += await store.removeWhere(
+      COLLECTIONS.SESSIONS,
+      (s) => Number(s.expires || 0) < nowMs,
+    );
   } catch (err) {
     console.error("[GC] Garbage collection failed:", err?.message || err);
   }

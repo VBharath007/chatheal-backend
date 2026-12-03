@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { randomUUID } from "node:crypto";
+import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
-import { repo } from "../repositories/portal.repository.js";
+import { COLLECTIONS, store } from "../database/firestore.js";
 import { service } from "../services/portal.service.js";
 import { autoAssignMemberFromAssessment } from "../diet/categories.js";
 import { recommendAssessmentPlan } from "../diet/plan-recommender.js";
@@ -27,12 +28,57 @@ const paySchema = z.object({
   payment_ref: z.string().trim().max(120).optional(),
 });
 
+const PACKAGE_PRICES = {
+  "1-Month Kickstart": 2999,
+  "3-Month Metabolic Reset": 7999,
+  "6-Month Transformation": 14999,
+};
+
+const statusLookupLimiter = rateLimit({
+  windowMs: 900000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+function parseDataField(raw) {
+  if (!raw) return {};
+  if (typeof raw === "object") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+function formatPublicStatusRow(row) {
+  if (!row) return null;
+  const parsed = parseDataField(row.data);
+  return {
+    id: row.id,
+    data: {
+      recommendedPlan: parsed.recommendedPlan || "",
+      recommendationReason: parsed.recommendationReason || "",
+      recommendationFocus: Array.isArray(parsed.recommendationFocus)
+        ? parsed.recommendationFocus
+        : [],
+      recommendationSource: parsed.recommendationSource || "",
+    },
+    status: row.status,
+    owner_message: row.owner_message || "",
+    recommended_package: row.recommended_package || "",
+    selected_package: row.selected_package || "",
+    amount: Number(row.amount || 0),
+    payment_ref: row.payment_ref || "",
+    paid_at: row.paid_at || "",
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
 function formatRow(row) {
   if (!row) return null;
-  let parsed = {};
-  try {
-    parsed = JSON.parse(row.data || "{}");
-  } catch {}
+  const parsed = parseDataField(row.data);
   return {
     id: row.id,
     name: row.name,
@@ -86,96 +132,119 @@ publicAssessmentRoutes.post("/public/assessments", async (req, res, next) => {
           : rec.recommendedPlan,
     };
 
-    const sessionUser = optionalSession(req);
-    const linkedUserId = sessionUser && sessionUser.role === "client" ? sessionUser.id : "";
+    const session = await optionalSession(req);
+    const sessionUser = session?.user;
+    const linkedUserId =
+      sessionUser && sessionUser.role === "client" ? sessionUser.id : "";
 
-    repo.run(
-      `INSERT INTO public_assessments(id,name,email,phone,data,status,linked_user_id,created_at,updated_at)
-       VALUES (?,?,?,?,?,'submitted',?,?,?)`,
+    const created = await store.set(COLLECTIONS.PUBLIC_ASSESSMENTS, id, {
       id,
-      body.name,
-      body.email,
-      body.phone,
-      JSON.stringify(enrichedData),
-      linkedUserId,
-      now,
-      now,
-    );
+      name: body.name,
+      email: body.email,
+      phone: body.phone,
+      data: enrichedData,
+      status: "submitted",
+      owner_message: "",
+      recommended_package: "",
+      selected_package: "",
+      amount: 0,
+      payment_ref: "",
+      paid_at: "",
+      linked_user_id: linkedUserId,
+      created_at: now,
+      updated_at: now,
+    });
 
     if (linkedUserId) {
-      repo.run(
-        `INSERT INTO health_assessments(user_id, data, updated_at)
-         VALUES (?,?,?)
-         ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`,
-        linkedUserId,
-        JSON.stringify(enrichedData),
-        now,
-      );
+      await store.set(COLLECTIONS.HEALTH_ASSESSMENTS, linkedUserId, {
+        id: linkedUserId,
+        user_id: linkedUserId,
+        data: enrichedData,
+        updated_at: now,
+      });
       try {
-        autoAssignMemberFromAssessment(linkedUserId, enrichedData, false);
+        await autoAssignMemberFromAssessment(linkedUserId, enrichedData, false);
       } catch {}
     }
 
-    const row = repo.one("SELECT * FROM public_assessments WHERE id=?", id);
-    res.status(201).json(formatRow(row));
+    res.status(201).json(formatRow(created));
   } catch (err) {
     next(err);
   }
 });
 
-publicAssessmentRoutes.get("/public/assessments/status", (req, res) => {
-  const id = String(req.query.id || "").trim();
-  const email = String(req.query.email || "").trim().toLowerCase();
-  ensure(id || email, 400, "Provide assessment id or email.");
-  const row = id
-    ? repo.one("SELECT * FROM public_assessments WHERE id=?", id)
-    : repo.one(
-        "SELECT * FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
-        email,
-      );
-  ensure(row, 404, "No assessment found for this email.");
-  res.json(formatRow(row));
+publicAssessmentRoutes.get(
+  "/public/assessments/status",
+  statusLookupLimiter,
+  async (req, res, next) => {
+    try {
+      const id = String(req.query.id || "").trim();
+      const email = String(req.query.email || "").trim().toLowerCase();
+      ensure(id || email, 400, "Provide assessment id or email.");
+      let row = null;
+      if (id) {
+        row = await store.get(COLLECTIONS.PUBLIC_ASSESSMENTS, id);
+      } else {
+        const matches = await store.find(
+          COLLECTIONS.PUBLIC_ASSESSMENTS,
+          (r) => String(r.email || "").trim().toLowerCase() === email,
+        );
+        matches.sort((a, b) =>
+          String(b.created_at || "").localeCompare(String(a.created_at || "")),
+        );
+        row = matches[0] || null;
+      }
+      ensure(row, 404, "No assessment found for this email.");
+      res.json(formatPublicStatusRow(row));
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+publicAssessmentRoutes.post("/public/assessments/:id/pay", async (req, res, next) => {
+  try {
+    const body = paySchema.parse(req.body);
+    const canonicalAmount = PACKAGE_PRICES[body.selected_package];
+    ensure(canonicalAmount, 400, "Invalid package selected.");
+    const existing = await store.get(COLLECTIONS.PUBLIC_ASSESSMENTS, req.params.id);
+    ensure(existing, 404, "Assessment not found.");
+    ensure(existing.status !== "paid", 409, "Assessment is already paid.");
+    const now = new Date().toISOString();
+    const ref = body.payment_ref || "PAY-" + randomUUID().slice(0, 8).toUpperCase();
+    const updated = await store.update(COLLECTIONS.PUBLIC_ASSESSMENTS, req.params.id, {
+      status: "paid",
+      selected_package: body.selected_package,
+      amount: canonicalAmount,
+      payment_ref: ref,
+      paid_at: now,
+      updated_at: now,
+    });
+    await service.enrollPaidAssessmentClient(updated);
+    res.json(formatRow(updated));
+  } catch (err) {
+    next(err);
+  }
 });
 
-publicAssessmentRoutes.post("/public/assessments/:id/pay", (req, res) => {
-  const body = paySchema.parse(req.body);
-  const existing = repo.one(
-    "SELECT * FROM public_assessments WHERE id=?",
-    req.params.id,
-  );
-  ensure(existing, 404, "Assessment not found.");
-  const now = new Date().toISOString();
-  const ref = body.payment_ref || "PAY-" + randomUUID().slice(0, 8).toUpperCase();
-  repo.run(
-    `UPDATE public_assessments
-     SET status='paid', selected_package=?, amount=?, payment_ref=?, paid_at=?, updated_at=?
-     WHERE id=?`,
-    body.selected_package,
-    body.amount,
-    ref,
-    now,
-    now,
-    req.params.id,
-  );
-  const updated = repo.one(
-    "SELECT * FROM public_assessments WHERE id=?",
-    req.params.id,
-  );
-  service.enrollPaidAssessmentClient(updated);
-  res.json(formatRow(updated));
-});
-
-publicAssessmentRoutes.get("/my-assessment-status", auth, (req, res) => {
-  const uid = String(req.user?.id || "");
-  const email = String(req.user?.email || "").trim().toLowerCase();
-  if (!uid && !email) return res.json(null);
-  const row = repo.one(
-    "SELECT * FROM public_assessments WHERE linked_user_id=? OR (LOWER(email)=? AND ? != '') ORDER BY created_at DESC LIMIT 1",
-    uid,
-    email,
-    email,
-  );
-  res.json(formatRow(row));
+publicAssessmentRoutes.get("/my-assessment-status", auth, async (req, res, next) => {
+  try {
+    const uid = String(req.user?.id || "");
+    const email = String(req.user?.email || "").trim().toLowerCase();
+    if (!uid && !email) return res.json(null);
+    const matches = await store.find(
+      COLLECTIONS.PUBLIC_ASSESSMENTS,
+      (r) =>
+        r.linked_user_id === uid ||
+        (email && String(r.email || "").trim().toLowerCase() === email),
+    );
+    matches.sort((a, b) =>
+      String(b.created_at || "").localeCompare(String(a.created_at || "")),
+    );
+    res.json(formatRow(matches[0] || null));
+  } catch (err) {
+    next(err);
+  }
 });
 
 publicAssessmentRoutes.post("/assessments/link-email", auth, async (req, res, next) => {
@@ -183,26 +252,25 @@ publicAssessmentRoutes.post("/assessments/link-email", auth, async (req, res, ne
     const { email } = z
       .object({ email: z.email().transform((s) => s.trim().toLowerCase()) })
       .parse(req.body);
-    const row = repo.one(
-      "SELECT * FROM public_assessments WHERE LOWER(email)=? ORDER BY created_at DESC LIMIT 1",
-      email,
+    const matches = await store.find(
+      COLLECTIONS.PUBLIC_ASSESSMENTS,
+      (r) => String(r.email || "").trim().toLowerCase() === email,
     );
+    matches.sort((a, b) =>
+      String(b.created_at || "").localeCompare(String(a.created_at || "")),
+    );
+    const row = matches[0] || null;
     ensure(
       row,
       404,
       `No Health Assessment found for "${email}". Please verify the email or fill a new assessment below.`,
     );
     const now = new Date().toISOString();
-    repo.run(
-      "UPDATE public_assessments SET linked_user_id=?, updated_at=? WHERE id=?",
-      req.user.id,
-      now,
-      row.id,
-    );
-    let parsed = {};
-    try {
-      parsed = JSON.parse(row.data || "{}");
-    } catch {}
+    const updated = await store.update(COLLECTIONS.PUBLIC_ASSESSMENTS, row.id, {
+      linked_user_id: req.user.id,
+      updated_at: now,
+    });
+    const parsed = parseDataField(row.data);
     const rec = parsed.recommendedPlan
       ? {
           recommendedPlan: parsed.recommendedPlan,
@@ -226,60 +294,57 @@ publicAssessmentRoutes.post("/assessments/link-email", auth, async (req, res, ne
           ? parsed.planRequired
           : rec.recommendedPlan,
     };
-    repo.run(
-      "INSERT INTO health_assessments(user_id, data, updated_at) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at",
-      req.user.id,
-      JSON.stringify(merged),
-      now,
-    );
+    await store.set(COLLECTIONS.HEALTH_ASSESSMENTS, req.user.id, {
+      id: req.user.id,
+      user_id: req.user.id,
+      data: merged,
+      updated_at: now,
+    });
     try {
       if (row.status === "paid") {
-        repo.run("UPDATE users SET enrolled=1 WHERE id=?", req.user.id);
+        await store.update(COLLECTIONS.USERS, req.user.id, { enrolled: 1 });
       }
-      autoAssignMemberFromAssessment(req.user.id, merged, false);
+      await autoAssignMemberFromAssessment(req.user.id, merged, false);
     } catch {}
-    const updated = repo.one("SELECT * FROM public_assessments WHERE id=?", row.id);
     res.json({ assessment: merged, status: formatRow(updated) });
   } catch (err) {
     next(err);
   }
 });
 
-publicAssessmentRoutes.get("/public-assessments", auth, admin, (req, res) => {
-  const allRows = repo.all(
-    "SELECT * FROM public_assessments ORDER BY created_at DESC LIMIT 200",
-  );
-  res.json(allRows.map(formatRow));
+publicAssessmentRoutes.get("/public-assessments", auth, admin, async (req, res, next) => {
+  try {
+    const allRows = await store.list(COLLECTIONS.PUBLIC_ASSESSMENTS);
+    allRows.sort((a, b) =>
+      String(b.created_at || "").localeCompare(String(a.created_at || "")),
+    );
+    res.json(allRows.slice(0, 200).map(formatRow));
+  } catch (err) {
+    next(err);
+  }
 });
 
 publicAssessmentRoutes.post(
   "/public-assessments/:id/reply",
   auth,
   admin,
-  (req, res) => {
-    const body = replySchema.parse(req.body);
-    const existing = repo.one(
-      "SELECT * FROM public_assessments WHERE id=?",
-      req.params.id,
-    );
-    ensure(existing, 404, "Assessment not found.");
-    const nextStatus = existing.status === "paid" ? "paid" : "reviewed";
-    const now = new Date().toISOString();
-    repo.run(
-      `UPDATE public_assessments
-       SET owner_message=?, recommended_package=?, status=?, updated_at=?
-       WHERE id=?`,
-      body.owner_message,
-      body.recommended_package,
-      nextStatus,
-      now,
-      req.params.id,
-    );
-    const updated = repo.one(
-      "SELECT * FROM public_assessments WHERE id=?",
-      req.params.id,
-    );
-    res.json(formatRow(updated));
+  async (req, res, next) => {
+    try {
+      const body = replySchema.parse(req.body);
+      const existing = await store.get(COLLECTIONS.PUBLIC_ASSESSMENTS, req.params.id);
+      ensure(existing, 404, "Assessment not found.");
+      const nextStatus = existing.status === "paid" ? "paid" : "reviewed";
+      const now = new Date().toISOString();
+      const updated = await store.update(COLLECTIONS.PUBLIC_ASSESSMENTS, req.params.id, {
+        owner_message: body.owner_message,
+        recommended_package: body.recommended_package,
+        status: nextStatus,
+        updated_at: now,
+      });
+      res.json(formatRow(updated));
+    } catch (err) {
+      next(err);
+    }
   },
 );
 
@@ -287,8 +352,12 @@ publicAssessmentRoutes.delete(
   "/public-assessments/:id",
   auth,
   admin,
-  (req, res) => {
-    repo.run("DELETE FROM public_assessments WHERE id=?", req.params.id);
-    res.json({ ok: true });
+  async (req, res, next) => {
+    try {
+      await store.remove(COLLECTIONS.PUBLIC_ASSESSMENTS, req.params.id);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
   },
 );

@@ -3,6 +3,7 @@ node_modules/
 data/*.db
 data/*.db-shm
 data/*.db-wal
+data/*.sqlite
 data/*.sqlite-shm
 data/*.sqlite-wal
 *.log

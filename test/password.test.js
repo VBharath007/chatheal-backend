@@ -9,7 +9,7 @@ const dir = mkdtempSync(path.join(tmpdir(), "chatheal-pw-"));
 process.env.DATABASE_PATH = path.join(dir, "test.sqlite");
 
 const { app } = await import("../src/app.js");
-const { repo } = await import("../src/repositories/portal.repository.js");
+const { COLLECTIONS, store } = await import("../src/repositories/portal.repository.js");
 const { hashPassword } = await import("../src/shared/password.js");
 
 after(() => {
@@ -36,15 +36,16 @@ test("strongPassword rejects breached and weak passwords while accepting high-en
 });
 
 test("POST /auth/change-password updates password hash and rejects wrong current password", async () => {
-  repo.run(
-    "INSERT OR IGNORE INTO users(id,name,email,password,role,goal) VALUES (?,?,?,?,?,?)",
-    "pw-user",
-    "Kumar",
-    "kumar-pw@example.com",
-    hashPassword("OldWeakPass1!"),
-    "client",
-    2000,
-  );
+  await store.set(COLLECTIONS.USERS, "pw-user", {
+    id: "pw-user",
+    name: "Kumar",
+    email: "kumar-pw@example.com",
+    password: hashPassword("OldWeakPass1!"),
+    role: "client",
+    goal: 2000,
+    active: 1,
+    enrolled: 1,
+  });
 
   const server = app.listen(0);
   await new Promise((r) => server.once("listening", r));

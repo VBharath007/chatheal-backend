@@ -8,7 +8,7 @@ const dir = mkdtempSync(path.join(tmpdir(), "chatheal-upload-"));
 process.env.DATABASE_PATH = path.join(dir, "test.sqlite");
 
 const { app } = await import("../src/app.js");
-const { repo } = await import("../src/repositories/portal.repository.js");
+const { COLLECTIONS, store } = await import("../src/repositories/portal.repository.js");
 const { hashPassword } = await import("../src/shared/password.js");
 
 after(() => {
@@ -18,24 +18,26 @@ after(() => {
 });
 
 test("admin media upload + serve + custom exercise ritual_label in content library", async () => {
-  repo.run(
-    "INSERT OR IGNORE INTO users(id,name,email,password,role,goal) VALUES (?,?,?,?,?,?)",
-    "coach-up",
-    "Coach",
-    "coach-up@example.com",
-    hashPassword("StrongPass123!"),
-    "admin",
-    2000,
-  );
-  repo.run(
-    "INSERT OR IGNORE INTO users(id,name,email,password,role,goal) VALUES (?,?,?,?,?,?)",
-    "client-up",
-    "Client",
-    "client-up@example.com",
-    hashPassword("StrongPass123!"),
-    "client",
-    2000,
-  );
+  await store.set(COLLECTIONS.USERS, "coach-up", {
+    id: "coach-up",
+    name: "Coach",
+    email: "coach-up@example.com",
+    password: hashPassword("StrongPass123!"),
+    role: "admin",
+    goal: 2000,
+    active: 1,
+    enrolled: 1,
+  });
+  await store.set(COLLECTIONS.USERS, "client-up", {
+    id: "client-up",
+    name: "Client",
+    email: "client-up@example.com",
+    password: hashPassword("StrongPass123!"),
+    role: "client",
+    goal: 2000,
+    active: 1,
+    enrolled: 1,
+  });
 
   const server = app.listen(0);
   await new Promise((r) => server.once("listening", r));

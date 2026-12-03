@@ -10,9 +10,14 @@ routes.use(publicAssessmentRoutes);
 routes.use(uploadRoutes);
 routes.post("/auth/login", rateLimit({ windowMs: 900000, limit: 20 }), c.login);
 routes.post("/auth/register", rateLimit({ windowMs: 900000, limit: 10 }), c.register);
-routes.get("/auth/session", (req, res) =>
-  res.json({ user: optionalSession(req) }),
-);
+routes.get("/auth/session", async (req, res, next) => {
+  try {
+    const session = await optionalSession(req);
+    res.json({ user: session?.user || null });
+  } catch (err) {
+    next(err);
+  }
+});
 routes.use(auth);
 routes.use("/diet", diet);
 routes.get("/auth/me", c.me);
