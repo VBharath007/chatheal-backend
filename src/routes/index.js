@@ -14,6 +14,7 @@ routes.get("/auth/session", (req, res) =>
 routes.use(auth);
 routes.use("/diet", diet);
 routes.get("/auth/me", c.me);
+routes.post("/auth/change-password", c.changePassword);
 routes.post("/auth/logout", c.logout);
 routes.patch("/profile", c.profile);
 routes.get("/assessment", c.getAssessment);

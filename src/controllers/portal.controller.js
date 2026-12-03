@@ -45,6 +45,13 @@ export const controller = {
     }
   },
   me: (req, res) => res.json(req.user),
+  changePassword: (req, res) =>
+    res.json(
+      service.changePassword(
+        req.user.id,
+        schemas.changePassword.parse(req.body),
+      ),
+    ),
   profile: (req, res) => {
     const d = schemas.profile.parse(req.body);
     repo.run("UPDATE users SET name=? WHERE id=?", d.name, req.user.id);

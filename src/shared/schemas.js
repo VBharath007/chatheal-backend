@@ -15,6 +15,32 @@ const https = z.string().refine((s) => {
     return false;
   }
 }, "Use an HTTPS URL");
+const BLOCKED_WEAK_PASSWORDS = new Set([
+  "admin123",
+  "admin@123",
+  "password123",
+  "password@123",
+  "12345678",
+  "1234567890",
+  "chatheal@2026",
+  "chatheal123",
+  "qwerty123",
+  "welcome123",
+]);
+
+export const strongPassword = z
+  .string()
+  .min(10, "Password must be at least 10 characters.")
+  .max(128)
+  .refine(
+    (s) => /[A-Z]/.test(s) && /[a-z]/.test(s) && /\d/.test(s) && /[^A-Za-z0-9]/.test(s),
+    "Password must include uppercase, lowercase, a number, and a special character (e.g. @, #, !, $).",
+  )
+  .refine(
+    (s) => !BLOCKED_WEAK_PASSWORDS.has(s.trim().toLowerCase()),
+    "This password is too common and flagged in data breaches. Generate or enter a unique password.",
+  );
+
 export const schemas = {
   login: z.object({
     email: z.email().transform((s) => s.trim().toLowerCase()),
@@ -23,7 +49,11 @@ export const schemas = {
   register: z.object({
     name: z.string().trim().min(2).max(100),
     email: z.email().transform((s) => s.trim().toLowerCase()),
-    password: z.string().min(8).max(200),
+    password: strongPassword,
+  }),
+  changePassword: z.object({
+    currentPassword: z.string().min(1).max(200),
+    newPassword: strongPassword,
   }),
   client: z.object({
     name: z.string().min(2).max(100),

@@ -108,6 +108,26 @@ export const service = {
     const u = repo.one("SELECT * FROM users WHERE id=?", id);
     return createSession(u);
   },
+  changePassword(userId, { currentPassword, newPassword }) {
+    const u = repo.one("SELECT id, password FROM users WHERE id=?", userId);
+    ensure(u, 404, "User account not found.");
+    ensure(
+      verifyPassword(currentPassword, u.password),
+      401,
+      "Current password is incorrect.",
+    );
+    ensure(
+      currentPassword !== newPassword,
+      400,
+      "New password must be different from your current password.",
+    );
+    repo.run(
+      "UPDATE users SET password=? WHERE id=?",
+      hashPassword(newPassword),
+      userId,
+    );
+    return { ok: true };
+  },
   deleteClient(id) {
     const existing = repo.one(
       "SELECT id, email FROM users WHERE id=? AND role='client'",
