@@ -269,10 +269,17 @@ export const service = {
          WHERE dm.user_id=? LIMIT 1`,
         c.id,
       );
-      const assessRow = repo.one(
+      let assessRow = repo.one(
         "SELECT data, updated_at FROM health_assessments WHERE user_id=?",
         c.id,
       );
+      if (!assessRow?.data) {
+        assessRow = repo.one(
+          "SELECT data, updated_at FROM public_assessments WHERE linked_user_id=? OR LOWER(email)=? ORDER BY updated_at DESC LIMIT 1",
+          c.id,
+          String(c.email || "").trim().toLowerCase(),
+        );
+      }
       let assessment = null;
       if (assessRow?.data) {
         try {
@@ -310,6 +317,7 @@ export const service = {
         logged_days: loggedDays,
         adherence_pct: adherencePct,
         trailing_7d_pct: trailing7dPct,
+        gender: String(assessment?.gender || ""),
         assessment,
         paid_package: paidInfo?.selected_package || "",
         paid_amount: Number(paidInfo?.amount || 0),
@@ -574,12 +582,32 @@ export const service = {
   },
   appointments(u) {
     runGarbageCollection();
-    return repo.all(
+    const rows = repo.all(
       "SELECT a.*,s.starts_at,s.minutes,u.name,u.email FROM appointments a JOIN slots s ON s.id=a.slot_id JOIN users u ON u.id=a.user_id" +
         (u.role === "admin" ? "" : " WHERE a.user_id=? AND a.status!='cancelled'") +
         " ORDER BY CASE WHEN a.status='confirmed' THEN 0 ELSE 1 END, s.starts_at",
       ...(u.role === "admin" ? [] : [u.id]),
     );
+    return rows.map((row) => {
+      let assessRow = repo.one(
+        "SELECT data FROM health_assessments WHERE user_id=?",
+        row.user_id,
+      );
+      if (!assessRow?.data) {
+        assessRow = repo.one(
+          "SELECT data FROM public_assessments WHERE linked_user_id=? OR LOWER(email)=? ORDER BY updated_at DESC LIMIT 1",
+          row.user_id,
+          String(row.email || "").trim().toLowerCase(),
+        );
+      }
+      let gender = "";
+      if (assessRow?.data) {
+        try {
+          gender = String(JSON.parse(assessRow.data)?.gender || "");
+        } catch {}
+      }
+      return { ...row, gender };
+    });
   },
   book(u, d, existing) {
     return repo.transaction(() => {
