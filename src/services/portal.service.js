@@ -230,9 +230,12 @@ export const service = {
         service.enrollPaidAssessmentClient(pa);
       }
     } catch {}
-    const day = new Date().toLocaleDateString("en-CA");
+    const day = new Date().toLocaleDateString("en-CA", {
+      timeZone: "Asia/Kolkata",
+    });
     const weekAgo = new Date(Date.now() - 6 * 86400000).toLocaleDateString(
       "en-CA",
+      { timeZone: "Asia/Kolkata" },
     );
     const list = repo.all(
       "SELECT id,name,email,role,goal,active FROM users WHERE role=? AND enrolled=1",
