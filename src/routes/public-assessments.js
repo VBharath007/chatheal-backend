@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { COLLECTIONS, store } from "../database/firestore.js";
-import { service } from "../services/portal.service.js";
+import { createNotification, service } from "../services/portal.service.js";
 import { autoAssignMemberFromAssessment } from "../diet/categories.js";
 import { recommendAssessmentPlan } from "../diet/plan-recommender.js";
 import { admin, auth, optionalSession } from "../middleware/auth.js";
@@ -373,6 +373,19 @@ publicAssessmentRoutes.post(
           });
         }
       }
+      try {
+        await createNotification({
+          scope: "client",
+          target_user_id: existing.linked_user_id || "",
+          target_email: existing.email,
+          type: "assessment",
+          title: body.assigned_plan
+            ? `Coach Assigned Your Plan: ${body.assigned_plan}`
+            : "Coach Reviewed Your Assessment",
+          message: body.owner_message,
+          created_by: req.user.id,
+        });
+      } catch {}
       res.json(formatRow(updated));
     } catch (err) {
       next(err);

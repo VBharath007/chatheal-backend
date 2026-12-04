@@ -137,6 +137,23 @@ export const controller = {
       .json(await service.setCoachLeave(schemas.coachLeave.parse(req.body))),
   removeCoachLeave: async (req, res) =>
     res.json(await service.removeCoachLeave(date.parse(req.params.date))),
+  notifications: async (req, res) =>
+    res.json(await service.notifications(req.user)),
+  markNotificationRead: async (req, res) =>
+    res.json(await service.markNotificationRead(req.user, req.params.id)),
+  markAllNotificationsRead: async (req, res) =>
+    res.json(await service.markAllNotificationsRead(req.user)),
+  sendNotification: async (req, res) =>
+    res
+      .status(201)
+      .json(
+        await service.sendAdminNotification(
+          req.user,
+          schemas.notification.parse(req.body),
+        ),
+      ),
+  sentNotifications: async (req, res) =>
+    res.json(await service.sentNotifications()),
   appointments: async (req, res) =>
     res.json(await service.appointments(req.user)),
   book: async (req, res) =>

@@ -140,4 +140,21 @@ export const schemas = {
     category_name: z.string().max(150).optional().default(""),
     meeting_url: z.union([z.literal(""), https]).optional().default(""),
   }),
+  notification: z.object({
+    scope: z.enum(["all", "client"]).default("all"),
+    target_user_id: z.string().trim().max(100).optional().default(""),
+    target_user_ids: z.array(z.string().trim().max(100)).max(200).optional(),
+    title: z.string().trim().min(1).max(140),
+    message: z.string().trim().min(1).max(1200),
+    type: z
+      .enum([
+        "coach_message",
+        "diet_plan",
+        "coach_leave",
+        "appointment",
+        "assessment",
+      ])
+      .optional()
+      .default("coach_message"),
+  }),
 };

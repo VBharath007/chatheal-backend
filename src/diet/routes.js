@@ -10,6 +10,7 @@ import { ensure } from '../shared/errors.js';
 import { date } from '../shared/schemas.js';
 import { scanFoodWithNutriScan, lookupFoodWithNutriScan, isNutriScanAvailable } from './nutriscan.js';
 import { ensureBuiltInDietCategories, syncAllUnassignedDietMembers } from './categories.js';
+import { createNotification } from '../services/portal.service.js';
 
 export const diet = Router();
 export const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
@@ -441,6 +442,19 @@ diet.post('/plans/:id/publish', admin, async (req, res, next) => {
       published_at: new Date().toISOString(),
       target_user_ids: recipients.map(u => u.id),
     });
+    for (const u of recipients) {
+      try {
+        await createNotification({
+          scope: 'client',
+          target_user_id: u.id,
+          target_email: u.email,
+          type: 'diet_plan',
+          title: `New Diet Plan: ${p.title}`,
+          message: `Your coach published ${p.title} (${p.week}). Open Diet Plan to view today's meals.`,
+          created_by: req.user.id,
+        });
+      } catch {}
+    }
     res.json({ ok: true, recipient_count: recipients.length });
   } catch (err) { next(err); }
 });

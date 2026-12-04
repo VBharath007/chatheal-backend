@@ -17,6 +17,7 @@ export const COLLECTIONS = {
   SLOTS: "slots",
   APPOINTMENTS: "appointments",
   COACH_LEAVES: "coach_leaves",
+  NOTIFICATIONS: "notifications",
   LIVE_SESSIONS: "live_sessions",
   LIVE_SESSION_RECIPIENTS: "live_session_recipients",
   HEALTH_ASSESSMENTS: "health_assessments",

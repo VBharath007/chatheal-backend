@@ -74,6 +74,31 @@ function slotDateKolkata(iso) {
   return new Date(ms).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 }
 
+export async function createNotification({
+  scope = "all",
+  target_user_id = "",
+  target_email = "",
+  type = "coach_message",
+  title,
+  message,
+  created_by = "coach",
+}) {
+  const id = randomUUID();
+  return await store.set(COLLECTIONS.NOTIFICATIONS, id, {
+    id,
+    scope: scope === "client" ? "client" : "all",
+    target_user_id: scope === "client" ? String(target_user_id || "") : "",
+    target_email:
+      scope === "client" ? String(target_email || "").trim().toLowerCase() : "",
+    type: String(type || "coach_message"),
+    title: String(title || "Message from Coach").trim(),
+    message: String(message || "").trim(),
+    created_by: String(created_by || "coach"),
+    created_at: new Date().toISOString(),
+    read_by: [],
+  });
+}
+
 export const service = {
   async login({ email, password }) {
     const target = email.trim().toLowerCase();
@@ -707,17 +732,158 @@ export const service = {
     const cleanMsg =
       String(message || "").trim() ||
       "Coach is on leave on this day. Bookings will resume on the next available date.";
-    return await store.set(COLLECTIONS.COACH_LEAVES, date, {
+    const saved = await store.set(COLLECTIONS.COACH_LEAVES, date, {
       id: date,
       date,
       message: cleanMsg,
       created_at: new Date().toISOString(),
     });
+    try {
+      await createNotification({
+        scope: "all",
+        type: "coach_leave",
+        title: `Coach Leave Notice (${date})`,
+        message: cleanMsg,
+      });
+    } catch {}
+    return saved;
   },
 
   async removeCoachLeave(date) {
     await store.remove(COLLECTIONS.COACH_LEAVES, date);
     return { ok: true };
+  },
+
+  async notifications(user) {
+    const uid = String(user?.id || "");
+    const email = String(user?.email || "").trim().toLowerCase();
+    const all = await store.list(COLLECTIONS.NOTIFICATIONS);
+    const visible = all
+      .filter((n) => {
+        if (n.scope === "all") return true;
+        if (uid && n.target_user_id === uid) return true;
+        if (email && n.target_email && n.target_email === email) return true;
+        return false;
+      })
+      .sort((a, b) =>
+        String(b.created_at || "").localeCompare(String(a.created_at || "")),
+      )
+      .slice(0, 60)
+      .map((n) => {
+        const readBy = Array.isArray(n.read_by) ? n.read_by : [];
+        return {
+          id: n.id,
+          scope: n.scope,
+          type: n.type || "coach_message",
+          title: n.title,
+          message: n.message,
+          created_at: n.created_at,
+          unread: !readBy.includes(uid),
+        };
+      });
+    return visible;
+  },
+
+  async markNotificationRead(user, id) {
+    const uid = String(user?.id || "");
+    const email = String(user?.email || "").trim().toLowerCase();
+    const n = await store.get(COLLECTIONS.NOTIFICATIONS, id);
+    ensure(
+      n &&
+        (n.scope === "all" ||
+          n.target_user_id === uid ||
+          (email && n.target_email === email)),
+      404,
+      "Notification not found",
+    );
+    const readBy = Array.isArray(n.read_by) ? n.read_by : [];
+    if (!readBy.includes(uid)) {
+      await store.update(COLLECTIONS.NOTIFICATIONS, id, {
+        read_by: [...readBy, uid],
+      });
+    }
+    return { ok: true };
+  },
+
+  async markAllNotificationsRead(user) {
+    const uid = String(user?.id || "");
+    const email = String(user?.email || "").trim().toLowerCase();
+    const all = await store.list(COLLECTIONS.NOTIFICATIONS);
+    for (const n of all) {
+      const visible =
+        n.scope === "all" ||
+        n.target_user_id === uid ||
+        (email && n.target_email === email);
+      if (!visible) continue;
+      const readBy = Array.isArray(n.read_by) ? n.read_by : [];
+      if (!readBy.includes(uid)) {
+        await store.update(COLLECTIONS.NOTIFICATIONS, n.id, {
+          read_by: [...readBy, uid],
+        });
+      }
+    }
+    return { ok: true };
+  },
+
+  async sendAdminNotification(adminUser, body) {
+    if (body.scope === "all") {
+      const created = await createNotification({
+        scope: "all",
+        type: body.type,
+        title: body.title,
+        message: body.message,
+        created_by: adminUser.id,
+      });
+      return { ok: true, count: 1, items: [created] };
+    }
+    const targetIds = [
+      ...(Array.isArray(body.target_user_ids) ? body.target_user_ids : []),
+      ...(body.target_user_id ? [body.target_user_id] : []),
+    ];
+    const uniqueIds = [...new Set(targetIds.filter(Boolean))];
+    ensure(uniqueIds.length > 0, 400, "Select at least one client");
+    const createdItems = [];
+    for (const tid of uniqueIds) {
+      const clientUser = await store.get(COLLECTIONS.USERS, tid);
+      ensure(clientUser && clientUser.role === "client", 404, "Client not found");
+      createdItems.push(
+        await createNotification({
+          scope: "client",
+          target_user_id: clientUser.id,
+          target_email: clientUser.email,
+          type: body.type,
+          title: body.title,
+          message: body.message,
+          created_by: adminUser.id,
+        }),
+      );
+    }
+    return { ok: true, count: createdItems.length, items: createdItems };
+  },
+
+  async sentNotifications() {
+    const [all, users] = await Promise.all([
+      store.list(COLLECTIONS.NOTIFICATIONS),
+      store.list(COLLECTIONS.USERS),
+    ]);
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    return all
+      .sort((a, b) =>
+        String(b.created_at || "").localeCompare(String(a.created_at || "")),
+      )
+      .slice(0, 50)
+      .map((n) => ({
+        id: n.id,
+        scope: n.scope,
+        type: n.type,
+        title: n.title,
+        message: n.message,
+        created_at: n.created_at,
+        target_name:
+          n.scope === "all"
+            ? "All Active Clients"
+            : userMap.get(n.target_user_id)?.name || n.target_email || "Client",
+      }));
   },
 
   async createSlot(d) {
@@ -885,6 +1051,27 @@ export const service = {
         blocked_by_admin: 1,
         blocked_reason: String(reason || "").trim(),
       });
+      try {
+        const slot = await store.get(COLLECTIONS.SLOTS, a.slot_id);
+        const when = slot?.starts_at
+          ? new Date(slot.starts_at).toLocaleString("en-IN", {
+              weekday: "short",
+              day: "numeric",
+              month: "short",
+              hour: "numeric",
+              minute: "2-digit",
+              timeZone: "Asia/Kolkata",
+            })
+          : "your scheduled slot";
+        await createNotification({
+          scope: "client",
+          target_user_id: a.user_id,
+          type: "appointment",
+          title: "Appointment Cancelled by Coach",
+          message: `Your appointment (${when}) was cancelled.${reason ? ` Reason: ${String(reason).trim()}` : ""}`,
+          created_by: u.id,
+        });
+      } catch {}
     }
     return { ok: true };
   },
