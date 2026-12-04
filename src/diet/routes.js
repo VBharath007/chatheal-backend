@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { care, estimateMacros, planTargetsForDate } from './care.js';
+import { care, estimateMacros, planTargetsForDate, weekNumber } from './care.js';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import ExcelJS from 'exceljs';
@@ -19,7 +19,15 @@ const addDays = (d,n) => new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOSt
 const cellText = c => c.value == null || (c.isMerged && c.master.value == null) ? '' : c.text;
 const text = z.string().trim().min(1).max(2000);
 const item = z.object({id:z.string().min(1).max(100),day:z.number().int().min(0).max(6),meal:text,food:text,planned:z.string().max(500),source:z.string().max(6000)});
-const planSchema = z.object({category_id:text,week:date.refine(d=>weekday(d)===0,'Choose a Monday'),title:z.string().trim().min(1).max(150),items:z.array(item).min(1).max(500)}).refine(p=>new Set(p.items.map(i=>i.id)).size===p.items.length,'Duplicate item IDs');
+const planSchema = z.object({
+  id: z.string().min(1).max(100).optional(),
+  category_id: text,
+  week: date.refine(d => weekday(d) === 0, 'Choose a Monday'),
+  program_week: z.number().int().min(1).max(104).nullable().optional(),
+  target_user_ids: z.array(z.string().min(1).max(100)).max(200).optional(),
+  title: z.string().trim().min(1).max(150),
+  items: z.array(item).min(1).max(500),
+}).refine(p => new Set(p.items.map(i => i.id)).size === p.items.length, 'Duplicate item IDs');
 
 const parseJson = (v, fb = []) => {
   if (!v) return fb;
@@ -90,21 +98,59 @@ diet.post('/categories', admin, async (req, res, next) => {
 diet.get('/members', admin, async (req, res, next) => {
   try {
     await syncAllUnassignedDietMembers();
-    const [users, members] = await Promise.all([
+    const today = todayIST();
+    const [users, members, careProfiles, pubAssessments, allRecipients, allPlans] = await Promise.all([
       store.list(COLLECTIONS.USERS),
       store.list(COLLECTIONS.DIET_MEMBERS),
+      store.list(COLLECTIONS.CARE_PROFILES),
+      store.list(COLLECTIONS.PUBLIC_ASSESSMENTS),
+      store.list(COLLECTIONS.DIET_RECIPIENTS),
+      store.list(COLLECTIONS.DIET_PLANS),
     ]);
     const memMap = new Map(members.map(m => [m.user_id, m.category_id]));
+    const profileMap = new Map(careProfiles.map(cp => [cp.user_id, cp]));
+    const planMap = new Map(allPlans.map(p => [p.id, p]));
+
     res.json(
       users
         .filter(u => u.role === 'client' && Number(u.enrolled ?? 1) === 1)
-        .map(u => ({
-          id: u.id,
-          name: u.name,
-          email: u.email,
-          active: u.active,
-          category_id: memMap.get(u.id) || null,
-        }))
+        .map(u => {
+          const cp = profileMap.get(u.id);
+          const cpData = parseJson(cp?.data, {});
+          let joined = cpData?.joined || null;
+          if (!joined) {
+            const emailLower = String(u.email || '').trim().toLowerCase();
+            const pub = pubAssessments
+              .filter(pa => pa.linked_user_id === u.id || String(pa.email || '').trim().toLowerCase() === emailLower)
+              .sort((a, b) => String(b.paid_at || b.created_at || '').localeCompare(String(a.paid_at || a.created_at || '')))[0];
+            const rawDate = pub?.paid_at || pub?.created_at || '';
+            if (rawDate && /^\d{4}-\d{2}-\d{2}/.test(rawDate)) {
+              joined = rawDate.slice(0, 10);
+            }
+          }
+          const currentWeek = joined ? (weekNumber(joined, today) || 1) : 1;
+          const assignedPlans = allRecipients
+            .filter(r => r.user_id === u.id)
+            .map(r => planMap.get(r.plan_id))
+            .filter(p => p && p.status === 'published')
+            .map(p => ({
+              plan_id: p.id,
+              week: p.week,
+              program_week: p.program_week || null,
+              title: p.title,
+            }));
+
+          return {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            active: u.active,
+            category_id: memMap.get(u.id) || null,
+            joined,
+            current_week: currentWeek,
+            assigned_plans: assignedPlans,
+          };
+        })
         .sort((a, b) => String(a.name).localeCompare(String(b.name))),
     );
   } catch (err) { next(err); }
@@ -188,13 +234,24 @@ diet.get('/plans', admin, async (req, res, next) => {
       store.list(COLLECTIONS.DIET_PLANS),
       store.list(COLLECTIONS.DIET_RECIPIENTS),
     ]);
-    const recCounts = new Map();
+    const recByPlan = new Map();
     for (const r of recipients) {
-      recCounts.set(r.plan_id, (recCounts.get(r.plan_id) || 0) + 1);
+      const list = recByPlan.get(r.plan_id) || [];
+      list.push(r.name);
+      recByPlan.set(r.plan_id, list);
     }
     res.json(
       plans
-        .map(p => ({ ...decode(p), recipient_count: recCounts.get(p.id) || 0 }))
+        .map(p => {
+          const names = recByPlan.get(p.id) || [];
+          return {
+            ...decode(p),
+            recipient_count: names.length,
+            recipient_names: names,
+            program_week: p.program_week || null,
+            target_user_ids: Array.isArray(p.target_user_ids) ? p.target_user_ids : [],
+          };
+        })
         .sort((a, b) => String(b.week).localeCompare(String(a.week))),
     );
   } catch (err) { next(err); }
@@ -205,10 +262,22 @@ diet.post('/plans', admin, async (req, res, next) => {
     const p = planSchema.parse(req.body);
     const c = await store.get(COLLECTIONS.DIET_CATEGORIES, p.category_id);
     ensure(c, 404, 'Category not found');
-    const old = await store.findOne(
-      COLLECTIONS.DIET_PLANS,
-      pl => pl.category_id === p.category_id && pl.week === p.week,
-    );
+
+    const targetIds = Array.isArray(p.target_user_ids)
+      ? [...new Set(p.target_user_ids.filter(Boolean))]
+      : [];
+    const clientScoped = Boolean(targetIds.length || p.program_week != null);
+
+    let old = p.id ? await store.get(COLLECTIONS.DIET_PLANS, p.id) : null;
+    if (!old && !clientScoped) {
+      old = await store.findOne(
+        COLLECTIONS.DIET_PLANS,
+        pl =>
+          pl.category_id === p.category_id &&
+          pl.week === p.week &&
+          !pl.client_scoped,
+      );
+    }
     ensure(!old || old.status === 'draft', 409, 'This category already has a published plan for that week. Published plans are locked to preserve reports.');
     const id = old?.id || randomUUID();
     await store.set(COLLECTIONS.DIET_PLANS, id, {
@@ -216,6 +285,9 @@ diet.post('/plans', admin, async (req, res, next) => {
       category_id: p.category_id,
       category_name: c.name,
       week: p.week,
+      program_week: p.program_week ?? null,
+      client_scoped: clientScoped,
+      target_user_ids: targetIds,
       title: p.title,
       items: p.items,
       status: old?.status || 'draft',
@@ -233,17 +305,36 @@ diet.post('/plans/:id/publish', admin, async (req, res, next) => {
     ensure(p.status === 'draft', 409, 'Already published');
     ensure(addDays(p.week, 6) >= todayIST(), 400, 'Cannot publish an expired week');
 
+    const bodyTargets = Array.isArray(req.body?.target_user_ids)
+      ? [...new Set(req.body.target_user_ids.map(String).filter(Boolean))]
+      : null;
+    const explicitTargetIds = bodyTargets && bodyTargets.length
+      ? bodyTargets
+      : Array.isArray(p.target_user_ids) && p.target_user_ids.length
+        ? p.target_user_ids
+        : null;
+
     const [users, members, allRecipients, allPlans] = await Promise.all([
       store.list(COLLECTIONS.USERS),
       store.list(COLLECTIONS.DIET_MEMBERS),
       store.list(COLLECTIONS.DIET_RECIPIENTS),
       store.list(COLLECTIONS.DIET_PLANS),
     ]);
-    const catUserIds = new Set(members.filter(m => m.category_id === p.category_id).map(m => m.user_id));
-    const recipients = users.filter(
-      u => catUserIds.has(u.id) && Number(u.active) === 1 && Number(u.enrolled ?? 1) === 1,
-    );
-    ensure(recipients.length, 400, 'Assign at least one active client before publishing');
+
+    let recipients;
+    if (explicitTargetIds) {
+      const targetSet = new Set(explicitTargetIds);
+      recipients = users.filter(
+        u => targetSet.has(u.id) && u.role === 'client' && Number(u.active) === 1 && Number(u.enrolled ?? 1) === 1,
+      );
+      ensure(recipients.length, 400, 'Select at least one active client before publishing');
+    } else {
+      const catUserIds = new Set(members.filter(m => m.category_id === p.category_id).map(m => m.user_id));
+      recipients = users.filter(
+        u => catUserIds.has(u.id) && Number(u.active) === 1 && Number(u.enrolled ?? 1) === 1,
+      );
+      ensure(recipients.length, 400, 'Assign at least one active client before publishing');
+    }
 
     const planMap = new Map(allPlans.map(pl => [pl.id, pl]));
     for (const u of recipients) {
@@ -265,8 +356,9 @@ diet.post('/plans/:id/publish', admin, async (req, res, next) => {
     await store.update(COLLECTIONS.DIET_PLANS, p.id, {
       status: 'published',
       published_at: new Date().toISOString(),
+      target_user_ids: recipients.map(u => u.id),
     });
-    res.json({ ok: true });
+    res.json({ ok: true, recipient_count: recipients.length });
   } catch (err) { next(err); }
 });
 

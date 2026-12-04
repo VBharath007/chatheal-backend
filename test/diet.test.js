@@ -48,3 +48,23 @@ test('invalid workbook and dates are rejected; formulas are not treated as food'
  assert.equal((await call('/today?date=2026-02-30','GET',null,'alice')).status,400);
  const w=new ExcelJS.Workbook();const s=w.addWorksheet('Diet');s.addRow(['Day','Breakfast']);s.addRow(['Monday',{formula:'1+1',result:2}]);assert.equal((await call('/import','POST',{base64:Buffer.from(await w.xlsx.writeBuffer()).toString('base64')})).status,400);
 });
+test('client-specific week assignment allows Week 1 and Week 2 in the same category and calendar week',async()=>{
+ const cat=(await call('/categories','POST',{name:'Client-Specific Cat'})).body;
+ await call('/members/alice','PUT',{category_id:cat.id});
+ await call('/members/bob','PUT',{category_id:cat.id});
+ const nextMonDt=new Date(Date.parse(week+'T00:00:00Z')+7*86400000);
+ const nextMonday=nextMonDt.toISOString().slice(0,10);
+ const sampleItems=[{id:'item-1',day:0,meal:'Breakfast',food:'Oats',planned:'50 g',source:'Oats'}];
+ const draftW2=await call('/plans','POST',{category_id:cat.id,week:nextMonday,program_week:2,target_user_ids:['alice'],title:'Week 2 for Alice',items:sampleItems});
+ assert.equal(draftW2.status,200);
+ const pubW2=await call('/plans/'+draftW2.body.id+'/publish','POST',{target_user_ids:['alice']});
+ assert.equal(pubW2.status,200);
+ assert.equal(pubW2.body.recipient_count,1);
+ const draftW1=await call('/plans','POST',{category_id:cat.id,week:nextMonday,program_week:1,target_user_ids:['bob'],title:'Week 1 for Bob',items:sampleItems});
+ assert.equal(draftW1.status,200);
+ const pubW1=await call('/plans/'+draftW1.body.id+'/publish','POST',{target_user_ids:['bob']});
+ assert.equal(pubW1.status,200);
+ assert.equal(pubW1.body.recipient_count,1);
+ assert.equal((await call('/today?date='+nextMonday,'GET',null,'alice')).body.plan.title,'Week 2 for Alice');
+ assert.equal((await call('/today?date='+nextMonday,'GET',null,'bob')).body.plan.title,'Week 1 for Bob');
+});
