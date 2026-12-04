@@ -379,11 +379,17 @@ care.get("/workspace", async (req, res, next) => {
       .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
       .map(({ bytes_base64: _b, disk_path: _dp, ...meta }) => meta);
 
-    const history = allCharts
-      .filter((ch) => isAdmin || ch.published)
+    const historyByDate = new Map();
+    for (const ch of allCharts) {
+      if (!isAdmin && !ch.published) continue;
+      const prev = historyByDate.get(ch.date);
+      if (!prev || (!prev.published && ch.published)) {
+        historyByDate.set(ch.date, { date: ch.date, published: ch.published });
+      }
+    }
+    const history = Array.from(historyByDate.values())
       .sort((a, b) => String(b.date).localeCompare(String(a.date)))
-      .slice(0, 90)
-      .map((ch) => ({ date: ch.date, published: ch.published }));
+      .slice(0, 90);
 
     const recPlanIds = new Set(userRecipients.map((r) => r.plan_id));
     const plans = allPlans
