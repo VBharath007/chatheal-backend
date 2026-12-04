@@ -20,6 +20,7 @@ const submitSchema = z.object({
 const replySchema = z.object({
   owner_message: z.string().trim().min(1).max(2000),
   recommended_package: z.string().trim().max(120).optional().default(""),
+  assigned_plan: z.string().trim().max(150).optional().default(""),
 });
 
 const paySchema = z.object({
@@ -66,6 +67,7 @@ function formatPublicStatusRow(row) {
     },
     status: row.status,
     owner_message: row.owner_message || "",
+    assigned_plan: row.assigned_plan || "",
     recommended_package: row.recommended_package || "",
     selected_package: row.selected_package || "",
     amount: Number(row.amount || 0),
@@ -87,6 +89,7 @@ function formatRow(row) {
     data: parsed,
     status: row.status,
     owner_message: row.owner_message || "",
+    assigned_plan: row.assigned_plan || "",
     recommended_package: row.recommended_package || "",
     selected_package: row.selected_package || "",
     amount: Number(row.amount || 0),
@@ -335,12 +338,41 @@ publicAssessmentRoutes.post(
       ensure(existing, 404, "Assessment not found.");
       const nextStatus = existing.status === "paid" ? "paid" : "reviewed";
       const now = new Date().toISOString();
+      const currentData = parseDataField(existing.data);
+      const nextData = body.assigned_plan
+        ? {
+            ...currentData,
+            recommendedPlan: body.assigned_plan,
+            planRequired: body.assigned_plan,
+            recommendationSource: "Assigned by Coach",
+          }
+        : currentData;
       const updated = await store.update(COLLECTIONS.PUBLIC_ASSESSMENTS, req.params.id, {
         owner_message: body.owner_message,
+        assigned_plan: body.assigned_plan || existing.assigned_plan || "",
         recommended_package: body.recommended_package,
+        data: nextData,
         status: nextStatus,
         updated_at: now,
       });
+      if (existing.linked_user_id && body.assigned_plan) {
+        const linkedAssess = await store.get(
+          COLLECTIONS.HEALTH_ASSESSMENTS,
+          existing.linked_user_id,
+        );
+        if (linkedAssess) {
+          const linkedData = parseDataField(linkedAssess.data);
+          await store.update(COLLECTIONS.HEALTH_ASSESSMENTS, existing.linked_user_id, {
+            data: {
+              ...linkedData,
+              recommendedPlan: body.assigned_plan,
+              planRequired: body.assigned_plan,
+              recommendationSource: "Assigned by Coach",
+            },
+            updated_at: now,
+          });
+        }
+      }
       res.json(formatRow(updated));
     } catch (err) {
       next(err);
