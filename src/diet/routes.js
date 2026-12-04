@@ -50,12 +50,95 @@ async function visiblePlan(user, d) {
 
 async function workbookResponse(res, rows, filename) {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Report');
+  const ws = wb.addWorksheet('Daily Report');
   rows.forEach(r => ws.addRow(r));
-  ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
-  ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF126B59' } };
+
+  const colWidths = [13, 10, 18, 24, 26, 14, 34, 14, 12, 9, 13, 22, 18, 24, 20, 12, 11, 11, 10, 10];
+  ws.columns.forEach((c, idx) => {
+    c.width = colWidths[idx] || 14;
+    c.alignment = { vertical: 'middle', wrapText: true };
+  });
+  // Hide raw technical User ID column for a cleaner sheet
+  ws.getColumn(2).hidden = true;
+
+  const headerRow = ws.getRow(1);
+  headerRow.height = 28;
+  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+  headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
+
+  const statusColors = {
+    Pending: { fill: 'FFFEF3C7', font: 'FF92400E' },
+    planned: { fill: 'FFDCFCE7', font: 'FF166534' },
+    changed: { fill: 'FFDBEAFE', font: 'FF1E40AF' },
+    skipped: { fill: 'FFFEE2E2', font: 'FF991B1B' },
+    Extra: { fill: 'FFF3E8FF', font: 'FF6B21A8' },
+  };
+  const thinBorder = {
+    top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+  };
+
+  for (let rIdx = 2; rIdx <= ws.rowCount; rIdx++) {
+    const row = ws.getRow(rIdx);
+    row.height = 22;
+    const zebra = rIdx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+    row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      cell.border = thinBorder;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+      if (colNumber === 11) {
+        const badge = statusColors[String(cell.value || '')];
+        if (badge) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: badge.fill } };
+          cell.font = { bold: true, color: { argb: badge.font } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        }
+      }
+    });
+  }
+
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: Math.max(1, rows[0]?.length || 12) } };
   ws.views = [{ state: 'frozen', ySplit: 1 }];
-  ws.columns.forEach(c => { c.width = 24; c.alignment = { vertical: 'top', wrapText: true }; });
+
+  // Second clean sheet: Simple Summary without technical columns
+  const simple = wb.addWorksheet('Simple Summary');
+  simple.addRow(['Date', 'Client', 'Category', 'Meal', 'Food', 'Quantity', 'Status', 'Notes', 'Calories (kcal)']);
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const qty = r[8] !== '' && r[8] != null ? `${r[8]} ${r[9] || ''}`.trim() : (r[7] || '-');
+    simple.addRow([r[0], r[2], r[3], r[5], r[6], qty, r[10], r[11] || '', r[15] ?? '']);
+  }
+  const simpleWidths = [13, 18, 24, 14, 34, 16, 13, 24, 14];
+  simple.columns.forEach((c, idx) => {
+    c.width = simpleWidths[idx] || 16;
+    c.alignment = { vertical: 'middle', wrapText: true };
+  });
+  const sHead = simple.getRow(1);
+  sHead.height = 28;
+  sHead.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+  sHead.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+  for (let rIdx = 2; rIdx <= simple.rowCount; rIdx++) {
+    const row = simple.getRow(rIdx);
+    row.height = 22;
+    const zebra = rIdx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+    row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      cell.border = thinBorder;
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+      if (colNumber === 7) {
+        const badge = statusColors[String(cell.value || '')];
+        if (badge) {
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: badge.fill } };
+          cell.font = { bold: true, color: { argb: badge.font } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        }
+      }
+    });
+  }
+  simple.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 9 } };
+  simple.views = [{ state: 'frozen', ySplit: 1 }];
+
   res.set({
     'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     'Content-Disposition': `attachment; filename="${filename}.xlsx"`,
