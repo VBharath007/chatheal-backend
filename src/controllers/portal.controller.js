@@ -128,6 +128,15 @@ export const controller = {
     res
       .status(201)
       .json(await service.createSlot(schemas.slot.parse(req.body))),
+  deleteSlot: async (req, res) =>
+    res.json(await service.deleteSlot(req.params.id)),
+  coachLeaves: async (req, res) => res.json(await service.coachLeaves()),
+  setCoachLeave: async (req, res) =>
+    res
+      .status(201)
+      .json(await service.setCoachLeave(schemas.coachLeave.parse(req.body))),
+  removeCoachLeave: async (req, res) =>
+    res.json(await service.removeCoachLeave(date.parse(req.params.date))),
   appointments: async (req, res) =>
     res.json(await service.appointments(req.user)),
   book: async (req, res) =>

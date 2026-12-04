@@ -68,6 +68,12 @@ function pastDaysIso(days) {
   });
 }
 
+function slotDateKolkata(iso) {
+  const ms = Date.parse(String(iso || ""));
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
 export const service = {
   async login({ email, password }) {
     const target = email.trim().toLowerCase();
@@ -651,16 +657,67 @@ export const service = {
   async slots() {
     await runGarbageCollection();
     const nowIso = new Date().toISOString();
-    const [allSlots, allAppts] = await Promise.all([
+    const [allSlots, allAppts, allLeaves] = await Promise.all([
       store.list(COLLECTIONS.SLOTS),
       store.list(COLLECTIONS.APPOINTMENTS),
+      store.list(COLLECTIONS.COACH_LEAVES),
     ]);
     const bookedSlotIds = new Set(
       allAppts.filter((a) => a.status === "confirmed").map((a) => a.slot_id),
     );
+    const adminCancelledSlotIds = new Set(
+      allAppts
+        .filter((a) => a.status === "cancelled" && a.cancelled_by === "admin")
+        .map((a) => a.slot_id),
+    );
+    const leaveDates = new Set(allLeaves.map((l) => l.date));
     return allSlots
-      .filter((s) => s.starts_at > nowIso && !bookedSlotIds.has(s.id))
+      .filter(
+        (s) =>
+          s.starts_at > nowIso &&
+          !s.blocked_by_admin &&
+          !bookedSlotIds.has(s.id) &&
+          !adminCancelledSlotIds.has(s.id) &&
+          !leaveDates.has(slotDateKolkata(s.starts_at)),
+      )
       .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+  },
+
+  async deleteSlot(id) {
+    const slot = await store.get(COLLECTIONS.SLOTS, id);
+    ensure(slot, 404, "Slot not found");
+    const confirmed = await store.findOne(
+      COLLECTIONS.APPOINTMENTS,
+      (a) => a.slot_id === id && a.status === "confirmed",
+    );
+    ensure(!confirmed, 409, "Cancel the confirmed booking before removing this slot");
+    await store.remove(COLLECTIONS.SLOTS, id);
+    return { ok: true };
+  },
+
+  async coachLeaves() {
+    const today = todayKolkata();
+    const all = await store.list(COLLECTIONS.COACH_LEAVES);
+    return all
+      .filter((l) => l.date >= today)
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  },
+
+  async setCoachLeave({ date, message }) {
+    const cleanMsg =
+      String(message || "").trim() ||
+      "Coach is on leave on this day. Bookings will resume on the next available date.";
+    return await store.set(COLLECTIONS.COACH_LEAVES, date, {
+      id: date,
+      date,
+      message: cleanMsg,
+      created_at: new Date().toISOString(),
+    });
+  },
+
+  async removeCoachLeave(date) {
+    await store.remove(COLLECTIONS.COACH_LEAVES, date);
+    return { ok: true };
   },
 
   async createSlot(d) {
@@ -750,6 +807,20 @@ export const service = {
       400,
       "Choose an available future slot",
     );
+    ensure(
+      !slot.blocked_by_admin,
+      409,
+      "This slot was cancelled by the coach and is no longer available",
+    );
+    const leaveForDay = await store.get(
+      COLLECTIONS.COACH_LEAVES,
+      slotDateKolkata(slot.starts_at),
+    );
+    ensure(
+      !leaveForDay,
+      400,
+      leaveForDay?.message || "Coach is on leave on this date. Please choose another day.",
+    );
 
     const slotBooked = await store.findOne(
       COLLECTIONS.APPOINTMENTS,
@@ -809,6 +880,12 @@ export const service = {
       cancelled_at: now,
       cancelled_by: u.role === "admin" ? "admin" : "client",
     });
+    if (u.role === "admin" && a.slot_id) {
+      await store.update(COLLECTIONS.SLOTS, a.slot_id, {
+        blocked_by_admin: 1,
+        blocked_reason: String(reason || "").trim(),
+      });
+    }
     return { ok: true };
   },
 

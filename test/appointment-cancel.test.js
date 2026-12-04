@@ -111,6 +111,64 @@ test("client cancellation stores reason for admin and removes booking from clien
       await fetch(`${base}/appointments`, { headers: { cookie: coachCookie } })
     ).json();
     assert.equal(afterDismiss.length, 0);
+
+    // Admin cancelling a booking blocks that slot permanently from client availability
+    const adminBookRes = await fetch(`${base}/appointments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: clientCookie },
+      body: JSON.stringify({ slot_id: slotId, note: "Emergency check" }),
+    });
+    assert.equal(adminBookRes.status, 201);
+    const { id: adminCancelApptId } = await adminBookRes.json();
+
+    const adminCancelRes = await fetch(`${base}/appointments/${adminCancelApptId}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", cookie: coachCookie },
+      body: JSON.stringify({ reason: "Coach emergency" }),
+    });
+    assert.equal(adminCancelRes.status, 200);
+
+    const slotsAfterAdminCancel = await (
+      await fetch(`${base}/slots`, { headers: { cookie: clientCookie } })
+    ).json();
+    assert.equal(slotsAfterAdminCancel.some((s) => s.id === slotId), false);
+
+    const rebookBlocked = await fetch(`${base}/appointments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: clientCookie },
+      body: JSON.stringify({ slot_id: slotId, note: "Retry" }),
+    });
+    assert.equal(rebookBlocked.status, 409);
+
+    // Coach leave hides all slots on that date and shows leave notice to clients
+    const future2 = new Date(Date.now() + 48 * 3600000).toISOString();
+    const leaveDateIST = new Date(future2).toLocaleDateString("en-CA", {
+      timeZone: "Asia/Kolkata",
+    });
+    const slot2Res = await fetch(`${base}/slots`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: coachCookie },
+      body: JSON.stringify({ starts_at: future2, minutes: 30 }),
+    });
+    assert.equal(slot2Res.status, 201);
+    const { id: slot2Id } = await slot2Res.json();
+
+    const leaveSetRes = await fetch(`${base}/coach-leaves`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: coachCookie },
+      body: JSON.stringify({ date: leaveDateIST, message: "Coach on leave today" }),
+    });
+    assert.equal(leaveSetRes.status, 201);
+
+    const slotsDuringLeave = await (
+      await fetch(`${base}/slots`, { headers: { cookie: clientCookie } })
+    ).json();
+    assert.equal(slotsDuringLeave.some((s) => s.id === slot2Id), false);
+
+    const clientLeaves = await (
+      await fetch(`${base}/coach-leaves`, { headers: { cookie: clientCookie } })
+    ).json();
+    assert.ok(clientLeaves.some((l) => l.date === leaveDateIST && l.message === "Coach on leave today"));
   } finally {
     server.close();
   }

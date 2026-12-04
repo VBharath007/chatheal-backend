@@ -120,6 +120,17 @@ export const schemas = {
   cancelAppointment: z.object({
     reason: z.string().trim().max(500).optional().default(""),
   }),
+  coachLeave: z.object({
+    date,
+    message: z
+      .string()
+      .trim()
+      .max(400)
+      .optional()
+      .default(
+        "Coach is on leave on this day. Bookings will resume on the next available date.",
+      ),
+  }),
   live: z.object({
     title: z.string().min(3).max(150),
     starts_at: z.iso.datetime(),
