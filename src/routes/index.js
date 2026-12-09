@@ -10,6 +10,9 @@ routes.use(publicAssessmentRoutes);
 routes.use(uploadRoutes);
 routes.post("/auth/login", rateLimit({ windowMs: 900000, limit: 20 }), c.login);
 routes.post("/auth/register", rateLimit({ windowMs: 900000, limit: 10 }), c.register);
+routes.post("/auth/forgot-password", rateLimit({ windowMs: 900000, limit: 10 }), c.forgotPassword);
+routes.post("/auth/reset-password", rateLimit({ windowMs: 900000, limit: 10 }), c.resetPassword);
+routes.post("/auth/social", rateLimit({ windowMs: 900000, limit: 20 }), c.socialLogin);
 routes.get("/auth/session", async (req, res, next) => {
   try {
     const session = await optionalSession(req);
@@ -29,6 +32,7 @@ routes.put("/assessment", c.saveAssessment);
 routes.get("/clients", admin, c.clients);
 routes.post("/clients", admin, c.createClient);
 routes.patch("/clients/:id", admin, c.updateClient);
+routes.post("/clients/:id/reset-password", admin, c.adminResetClientPassword);
 routes.delete("/clients/:id", admin, c.deleteClient);
 routes.get("/content", c.content);
 routes.post("/content", admin, c.saveContent);

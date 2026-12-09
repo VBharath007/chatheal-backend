@@ -32,6 +32,31 @@ export const controller = {
       .cookie("chatheal_client_session", token, sessionCookieOpts())
       .json(user);
   },
+  forgotPassword: async (req, res) =>
+    res.json(
+      await service.forgotPassword(schemas.forgotPassword.parse(req.body)),
+    ),
+  resetPassword: async (req, res) =>
+    res.json(
+      await service.resetPassword(schemas.resetPassword.parse(req.body)),
+    ),
+  socialLogin: async (req, res) => {
+    const { user, token } = await service.socialLogin(
+      schemas.socialLogin.parse(req.body),
+    );
+    const cookieName =
+      user.role === "admin"
+        ? "chatheal_admin_session"
+        : "chatheal_client_session";
+    res.cookie(cookieName, token, sessionCookieOpts()).json(user);
+  },
+  adminResetClientPassword: async (req, res) =>
+    res.json(
+      await service.adminResetClientPassword(
+        req.params.id,
+        schemas.adminResetPassword.parse(req.body),
+      ),
+    ),
   logout: async (req, res) => {
     await store.remove(COLLECTIONS.SESSIONS, req.sessionToken);
     const portal = req.headers["x-portal"];

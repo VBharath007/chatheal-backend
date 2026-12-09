@@ -79,6 +79,21 @@ export const schemas = {
     currentPassword: z.string().min(1).max(200),
     newPassword: strongPassword,
   }),
+  forgotPassword: z.object({
+    email: z.email().transform((s) => s.trim().toLowerCase()),
+  }),
+  resetPassword: z.object({
+    email: z.email().transform((s) => s.trim().toLowerCase()),
+    code: z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit reset code."),
+    newPassword: strongPassword,
+  }),
+  adminResetPassword: z.object({
+    newPassword: strongPassword,
+  }),
+  socialLogin: z.object({
+    idToken: z.string().min(10).max(10000),
+    provider: z.enum(["google", "facebook", "apple"]).default("google"),
+  }),
   client: z.object({
     name: z.string().min(2).max(100),
     email: z.email().transform((s) => s.toLowerCase()),

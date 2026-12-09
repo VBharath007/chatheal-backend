@@ -492,16 +492,41 @@ diet.delete('/plans/:id', admin, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+export function extractWaterTargetMl(items = []) {
+  for (const it of items) {
+    if (!/water/i.test(String(it?.meal || ""))) continue;
+    const text = `${it?.food || ""} ${it?.planned || ""}`;
+    const literMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:liters?|litres?|l\b)/i);
+    if (literMatch) {
+      const ml = Math.round(parseFloat(literMatch[1]) * 1000);
+      if (ml >= 250 && ml <= 12000) return ml;
+    }
+    const mlMatch = text.match(/(\d+(?:\.\d+)?)\s*ml\b/i);
+    if (mlMatch) {
+      const ml = Math.round(parseFloat(mlMatch[1]));
+      if (ml >= 250 && ml <= 12000) return ml;
+    }
+  }
+  return null;
+}
+
 diet.get('/today', async (req, res, next) => {
   try {
     ensure(req.user.role === 'client', 403, 'Client access required');
     const d = date.parse(req.query.date || todayIST());
     const p = await visiblePlan(req.user, d);
     const r = p && await store.get(COLLECTIONS.DIET_REPORTS, `${p.id}_${req.user.id}_${d}`);
+    const todayItems = p ? p.items.filter(i => i.day === weekday(d)) : [];
+    const excelWaterMl = extractWaterTargetMl(todayItems);
+    const careProfile = await store.get(COLLECTIONS.CARE_PROFILES, req.user.id);
+    const profileWaterL = careProfile?.data?.targets?.water ?? null;
+    const waterTargetMl =
+      excelWaterMl ?? (profileWaterL != null ? Math.round(Number(profileWaterL) * 1000) : 2500);
     res.json({
       date: d,
-      plan: p ? { ...p, items: p.items.filter(i => i.day === weekday(d)) } : null,
+      plan: p ? { ...p, items: todayItems } : null,
       report: r ? { ...r, entries: parseJson(r.entries, []), extras: parseJson(r.extras, []) } : null,
+      water_target_ml: waterTargetMl,
     });
   } catch (err) { next(err); }
 });

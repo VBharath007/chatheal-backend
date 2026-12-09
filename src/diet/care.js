@@ -517,6 +517,53 @@ care.put("/wellness", async (req, res, next) => {
   }
 });
 
+care.get("/hydration", async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const d = date.parse(req.query.date || today());
+    const w = await wellness(id, d);
+    const waterLiters = w.water ?? null;
+    res.json({
+      date: d,
+      water_liters: waterLiters,
+      water_ml: waterLiters != null ? Math.round(Number(waterLiters) * 1000) : 0,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+care.put("/hydration", async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const b = z
+      .object({
+        date: date.default(() => today()),
+        ml: z.number().min(0).max(20000),
+      })
+      .parse(req.body || {});
+    const old = await wellness(id, b.date);
+    const { version, ...oldData } = old;
+    const waterLiters =
+      b.ml > 0 ? Math.round((b.ml / 1000) * 100) / 100 : null;
+    await store.set(COLLECTIONS.CARE_WELLNESS, `${id}_${b.date}`, {
+      id: `${id}_${b.date}`,
+      user_id: id,
+      date: b.date,
+      data: { ...oldData, water: waterLiters },
+      version: (version || 0) + 1,
+    });
+    res.json({
+      ok: true,
+      date: b.date,
+      water_liters: waterLiters,
+      water_ml: Math.round(b.ml),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 const formats = {
   pdf: "application/pdf",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -730,6 +777,53 @@ care.get("/chart.xlsx", async (req, res, next) => {
         "Content-Disposition": `attachment; filename="ChatHeal-chart-${d}.xlsx"`,
       })
       .send(Buffer.from(await wb.xlsx.writeBuffer()));
+  } catch (err) {
+    next(err);
+  }
+});
+
+care.get("/client-plans", admin, async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const [allRecipients, allPlans] = await Promise.all([
+      store.list(COLLECTIONS.DIET_RECIPIENTS),
+      store.list(COLLECTIONS.DIET_PLANS),
+    ]);
+    const recPlanIds = new Set(
+      allRecipients.filter((r) => r.user_id === id).map((r) => r.plan_id),
+    );
+    const namesByPlan = new Map();
+    for (const r of allRecipients) {
+      const list = namesByPlan.get(r.plan_id) || [];
+      if (r.name) list.push(r.name);
+      namesByPlan.set(r.plan_id, list);
+    }
+    const plans = allPlans
+      .filter((p) => {
+        if (recPlanIds.has(p.id)) return true;
+        return (
+          Array.isArray(p.target_user_ids) && p.target_user_ids.includes(id)
+        );
+      })
+      .map((p) => ({
+        id: p.id,
+        title: p.title,
+        category_id: p.category_id,
+        category_name: p.category_name,
+        week: p.week,
+        program_week: p.program_week ?? null,
+        status: p.status,
+        published_at: p.published_at || null,
+        recipient_names: namesByPlan.get(p.id) || [],
+        items: Array.isArray(p.items) ? p.items : [],
+      }))
+      .sort((a, b) => {
+        const wa = a.program_week || 1;
+        const wb = b.program_week || 1;
+        if (wa !== wb) return wa - wb;
+        return String(a.week).localeCompare(String(b.week));
+      });
+    res.json({ plans });
   } catch (err) {
     next(err);
   }

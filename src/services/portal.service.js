@@ -1,4 +1,6 @@
-import { randomUUID, randomBytes } from "node:crypto";
+import { randomUUID, randomBytes, randomInt } from "node:crypto";
+import { getApps } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 import { COLLECTIONS, store, publicUser } from "../repositories/portal.repository.js";
 import { hashPassword, verifyPassword, tokenHash, isPasswordBreached } from "../shared/password.js";
 import { ensure } from "../shared/errors.js";
@@ -98,6 +100,8 @@ export async function createNotification({
     read_by: [],
   });
 }
+
+const resetCodes = new Map();
 
 export const service = {
   async login({ email, password }) {
@@ -204,6 +208,119 @@ export const service = {
       password: hashPassword(newPassword),
     });
     return { ok: true };
+  },
+
+  async forgotPassword({ email }) {
+    const target = email.trim().toLowerCase();
+    const u = await store.findOne(
+      COLLECTIONS.USERS,
+      (x) => String(x.email || "").trim().toLowerCase() === target && Number(x.active) === 1,
+    );
+    if (!u) {
+      return {
+        ok: true,
+        message: "If an account exists for this email, a reset code has been sent.",
+      };
+    }
+    const code = String(randomInt(100000, 999999));
+    resetCodes.set(target, {
+      codeHash: tokenHash(code),
+      expires: Date.now() + 15 * 60000,
+    });
+    if (!config.production) {
+      console.log(`[ChatHeal] Password reset code for ${target}: ${code}`);
+      return {
+        ok: true,
+        devCode: code,
+        message: "Reset code generated. Enter the 6-digit code below.",
+      };
+    }
+    return {
+      ok: true,
+      message: "Reset code generated. Check your email or ask Coach Sujitha to reset it if email delivery is not configured.",
+    };
+  },
+
+  async resetPassword({ email, code, newPassword }) {
+    const target = email.trim().toLowerCase();
+    const record = resetCodes.get(target);
+    ensure(
+      record && record.expires > Date.now() && record.codeHash === tokenHash(code),
+      400,
+      "Invalid or expired reset code. Please request a new one.",
+    );
+    const u = await store.findOne(
+      COLLECTIONS.USERS,
+      (x) => String(x.email || "").trim().toLowerCase() === target && Number(x.active) === 1,
+    );
+    ensure(u, 404, "Account not found.");
+    ensure(
+      !(await isPasswordBreached(newPassword)),
+      400,
+      "This password was found in a known data breach. Please choose a unique password.",
+    );
+    await store.update(COLLECTIONS.USERS, u.id, {
+      password: hashPassword(newPassword),
+    });
+    await store.removeWhere(COLLECTIONS.SESSIONS, (s) => s.user_id === u.id);
+    resetCodes.delete(target);
+    return { ok: true };
+  },
+
+  async adminResetClientPassword(clientId, { newPassword }) {
+    const u = await store.get(COLLECTIONS.USERS, clientId);
+    ensure(u && u.role === "client", 404, "Client not found.");
+    ensure(
+      !(await isPasswordBreached(newPassword)),
+      400,
+      "This password was found in a known data breach. Please choose a unique password.",
+    );
+    await store.update(COLLECTIONS.USERS, u.id, {
+      password: hashPassword(newPassword),
+    });
+    await store.removeWhere(COLLECTIONS.SESSIONS, (s) => s.user_id === u.id);
+    return { ok: true, email: u.email };
+  },
+
+  async socialLogin({ idToken, provider }) {
+    ensure(
+      getApps().length > 0,
+      503,
+      "Social sign-in is not configured on the backend server.",
+    );
+    let decoded;
+    try {
+      decoded = await getAuth().verifyIdToken(idToken);
+    } catch {
+      ensure(false, 401, "Invalid or expired social sign-in token.");
+    }
+    const email = String(decoded.email || "").trim().toLowerCase();
+    ensure(email, 400, "Social account did not return an email address.");
+    let u = await store.findOne(
+      COLLECTIONS.USERS,
+      (x) => String(x.email || "").trim().toLowerCase() === email,
+    );
+    if (u) {
+      ensure(Number(u.active) === 1, 403, "This account is inactive.");
+      if (!u.auth_provider) {
+        await store.update(COLLECTIONS.USERS, u.id, { auth_provider: provider });
+      }
+      return await createSession(u);
+    }
+    const id = randomUUID();
+    const newUser = {
+      id,
+      name: String(decoded.name || email.split("@")[0] || "Client").slice(0, 100),
+      email,
+      password: "OAUTH:" + randomBytes(16).toString("hex"),
+      role: "client",
+      goal: 2000,
+      active: 1,
+      enrolled: 1,
+      auth_provider: provider,
+    };
+    await store.set(COLLECTIONS.USERS, id, newUser);
+    return await createSession(newUser);
   },
 
   async deleteClient(id) {
