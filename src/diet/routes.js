@@ -459,6 +459,39 @@ diet.post('/plans/:id/publish', admin, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+const updatePlanSchema = z.object({
+  title: z.string().trim().min(1).max(150),
+  items: z.array(item).min(1).max(500),
+}).refine(p => new Set(p.items.map(i => i.id)).size === p.items.length, 'Duplicate item IDs');
+
+diet.put('/plans/:id', admin, async (req, res, next) => {
+  try {
+    const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
+    ensure(p, 404, 'Plan not found');
+    const body = updatePlanSchema.parse(req.body);
+    await store.update(COLLECTIONS.DIET_PLANS, p.id, {
+      title: body.title,
+      items: body.items,
+      updated_at: new Date().toISOString(),
+    });
+    res.json({ ok: true, id: p.id });
+  } catch (err) { next(err); }
+});
+
+diet.delete('/plans/:id', admin, async (req, res, next) => {
+  try {
+    const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
+    ensure(p, 404, 'Plan not found');
+    const recipients = await store.list(COLLECTIONS.DIET_RECIPIENTS);
+    const matching = recipients.filter(r => r.plan_id === p.id);
+    for (const r of matching) {
+      await store.remove(COLLECTIONS.DIET_RECIPIENTS, r.id);
+    }
+    await store.remove(COLLECTIONS.DIET_PLANS, p.id);
+    res.json({ ok: true, id: p.id, removed_recipients: matching.length });
+  } catch (err) { next(err); }
+});
+
 diet.get('/today', async (req, res, next) => {
   try {
     ensure(req.user.role === 'client', 403, 'Client access required');
