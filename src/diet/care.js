@@ -56,6 +56,7 @@ const profileSchema = z
   .object({
     version: z.number().int().nonnegative(),
     joined: date.nullable(),
+    report_due_date: date.nullable().optional(),
     private_notes: z.string().max(20000),
     targets: targetSchema,
     fields: z
@@ -153,6 +154,7 @@ async function profile(id) {
     ? { ...parseObj(row.data, {}), version: row.version }
     : {
         joined: null,
+        report_due_date: null,
         private_notes: "",
         targets: emptyTargets(),
         fields: [],
