@@ -12,6 +12,16 @@ routes.post("/auth/login", rateLimit({ windowMs: 900000, limit: 20 }), c.login);
 routes.post("/auth/register", rateLimit({ windowMs: 900000, limit: 10 }), c.register);
 routes.post("/auth/forgot-password", rateLimit({ windowMs: 900000, limit: 10 }), c.forgotPassword);
 routes.post("/auth/reset-password", rateLimit({ windowMs: 900000, limit: 10 }), c.resetPassword);
+routes.get("/auth/social/config", (_req, res) => {
+  res.json({
+    apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || process.env.FIREBASE_WEB_API_KEY || "",
+    authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || (process.env.FIREBASE_PROJECT_ID ? `${process.env.FIREBASE_PROJECT_ID}.firebaseapp.com` : ""),
+    projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || "",
+    storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "",
+    messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "",
+    appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "",
+  });
+});
 routes.post("/auth/social", rateLimit({ windowMs: 900000, limit: 20 }), c.socialLogin);
 routes.get("/auth/session", async (req, res, next) => {
   try {
