@@ -1,4 +1,5 @@
 import { COLLECTIONS, store } from "../database/firestore.js";
+import { notifyLiveSessionRecipients } from "./portal.service.js";
 
 const rooms = new Map();
 let seqCounter = 0;
@@ -41,6 +42,11 @@ export const rtcService = {
     if (user.role === "admin") {
       const session = await store.get(COLLECTIONS.LIVE_SESSIONS, sessionId);
       if (session) {
+        await notifyLiveSessionRecipients(session, {
+          mode: "started",
+          coachName: user.name || "Coach",
+          createdBy: user.id,
+        });
         const recipients = await store.whereEq(
           COLLECTIONS.LIVE_SESSION_RECIPIENTS,
           "session_id",

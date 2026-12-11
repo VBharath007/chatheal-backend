@@ -203,6 +203,8 @@ export const controller = {
     return res.json(await service.cancel(req.user, req.params.id, reason));
   },
   live: async (req, res) => res.json(await service.live(req.user)),
+  liveByRoom: async (req, res) =>
+    res.json(await service.liveByRoom(req.user, req.params.room)),
   createLive: async (req, res) =>
     res
       .status(201)

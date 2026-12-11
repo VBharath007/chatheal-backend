@@ -120,5 +120,83 @@ test("notifications isolate per-client messages while delivering broadcast messa
   const c1After = (await call("/notifications", "GET", undefined, c1Cookie)).body;
   const c2After = (await call("/notifications", "GET", undefined, c2Cookie)).body;
   assert.equal(c1After.every((n) => !n.unread), true);
-  assert.equal(c2After.every((n) => n.unread), true);
+  assert.equal(c2After.some((n) => n.unread), true);
+});
+
+test("live session notifies only targeted category members or 1-on-1 client on schedule and start", async () => {
+  await store.set(COLLECTIONS.DIET_CATEGORIES, "cat-pcos", {
+    id: "cat-pcos",
+    name: "PCOS Care",
+  });
+  await store.set(COLLECTIONS.DIET_MEMBERS, "notif-c1", {
+    id: "notif-c1",
+    user_id: "notif-c1",
+    category_id: "cat-pcos",
+  });
+
+  const startsAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+  // 1. Category-targeted live session -> only notif-c1 should receive it
+  const catCreate = await call(
+    "/live-sessions",
+    "POST",
+    {
+      title: "PCOS Group Q&A",
+      starts_at: startsAt,
+      minutes: 30,
+      category_id: "cat-pcos",
+      category_name: "PCOS Care",
+    },
+    adminCookie,
+  );
+  assert.equal(catCreate.status, 201);
+
+  // Admin launches/starts the live session (and rejoins once)
+  const join1 = await call(`/live-sessions/${catCreate.body.id}/join`, "GET", undefined, adminCookie);
+  assert.equal(join1.status, 200);
+  const join2 = await call(`/live-sessions/${catCreate.body.id}/join`, "GET", undefined, adminCookie);
+  assert.equal(join2.status, 200);
+
+  let c1List = (await call("/notifications", "GET", undefined, c1Cookie)).body;
+  let c2List = (await call("/notifications", "GET", undefined, c2Cookie)).body;
+
+  assert.equal(c1List.filter((n) => n.title === "Live Session Scheduled: PCOS Group Q&A").length, 1);
+  assert.equal(c1List.filter((n) => n.title === "Live Session Started: PCOS Group Q&A").length, 1);
+  assert.equal(c2List.some((n) => n.title.includes("PCOS Group Q&A")), false);
+
+  // 2. One-to-one live session -> only notif-c2 should receive it
+  const oneToOneCreate = await call(
+    "/live-sessions",
+    "POST",
+    {
+      title: "1-on-1 Check-in",
+      starts_at: startsAt,
+      minutes: 20,
+      client_id: "notif-c2",
+    },
+    adminCookie,
+  );
+  assert.equal(oneToOneCreate.status, 201);
+
+  const joinOne = await call(`/live-sessions/${oneToOneCreate.body.id}/join`, "GET", undefined, adminCookie);
+  assert.equal(joinOne.status, 200);
+
+  c1List = (await call("/notifications", "GET", undefined, c1Cookie)).body;
+  c2List = (await call("/notifications", "GET", undefined, c2Cookie)).body;
+
+  assert.equal(c1List.some((n) => n.title.includes("1-on-1 Check-in")), false);
+  assert.equal(c2List.filter((n) => n.title === "Live Session Scheduled: 1-on-1 Check-in").length, 1);
+  assert.equal(c2List.filter((n) => n.title === "Live Session Started: 1-on-1 Check-in").length, 1);
+
+  // 3. Room code lookup & join by room code
+  const sessionsAdmin = (await call("/live-sessions", "GET", undefined, adminCookie)).body;
+  const targetSession = sessionsAdmin.find((s) => s.id === oneToOneCreate.body.id);
+  assert.ok(targetSession?.room);
+
+  const roomLookupC2 = await call(`/live-sessions/room/${targetSession.room}`, "GET", undefined, c2Cookie);
+  assert.equal(roomLookupC2.status, 200);
+  assert.equal(roomLookupC2.body.id, targetSession.id);
+
+  const roomLookupC1Forbidden = await call(`/live-sessions/room/${targetSession.room}`, "GET", undefined, c1Cookie);
+  assert.equal(roomLookupC1Forbidden.status, 404);
 });

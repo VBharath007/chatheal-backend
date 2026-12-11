@@ -101,6 +101,101 @@ export async function createNotification({
   });
 }
 
+function formatSessionTimeIST(iso) {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return "";
+  return new Date(ms).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+export async function notifyLiveSessionRecipients(
+  session,
+  { mode = "started", coachName = "Coach", createdBy = "coach", recipientIdsOverride } = {},
+) {
+  if (!session?.id) return 0;
+
+  if (mode === "started") {
+    if (session.live_notified) return 0;
+    await store.update(COLLECTIONS.LIVE_SESSIONS, session.id, {
+      live_notified: true,
+      live_notified_at: new Date().toISOString(),
+    });
+  }
+
+  const when = formatSessionTimeIST(session.starts_at);
+  const catLabel = session.category_name ? ` (${session.category_name})` : "";
+  const title =
+    mode === "scheduled"
+      ? `Live Session Scheduled: ${session.title}`
+      : `Live Session Started: ${session.title}`;
+  const message =
+    mode === "scheduled"
+      ? `${session.category_name ? `[${session.category_name}] ` : ""}${when ? `Starts ${when}` : "Upcoming session"} (${session.minutes} mins).`
+      : `${coachName || "Your coach"} is live now${catLabel}. Open Sessions to join!`;
+
+  if (session.category_id === "all") {
+    await createNotification({
+      scope: "all",
+      type: "live_session",
+      title,
+      message,
+      created_by: createdBy,
+    });
+    return 1;
+  }
+
+  let targetIds = Array.isArray(recipientIdsOverride) ? [...recipientIdsOverride] : [];
+  if (!targetIds.length) {
+    const recs = await store.whereEq(
+      COLLECTIONS.LIVE_SESSION_RECIPIENTS,
+      "session_id",
+      session.id,
+    );
+    targetIds = recs.map((r) => r.user_id);
+  }
+  if (!targetIds.length && session.category_id && !session.category_id.startsWith("health:")) {
+    const members = await store.whereEq(
+      COLLECTIONS.DIET_MEMBERS,
+      "category_id",
+      session.category_id,
+    );
+    targetIds = members.map((m) => m.user_id);
+  }
+  if (!targetIds.length && session.client_id) {
+    targetIds = [session.client_id];
+  }
+
+  const uniqueIds = [...new Set(targetIds.filter(Boolean))];
+  if (!uniqueIds.length) return 0;
+
+  const users = await store.list(COLLECTIONS.USERS);
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  let sentCount = 0;
+
+  for (const uid of uniqueIds) {
+    const clientUser = userMap.get(uid);
+    if (!clientUser || clientUser.role !== "client" || Number(clientUser.active) !== 1) {
+      continue;
+    }
+    await createNotification({
+      scope: "client",
+      target_user_id: clientUser.id,
+      target_email: clientUser.email,
+      type: "live_session",
+      title,
+      message,
+      created_by: createdBy,
+    });
+    sentCount += 1;
+  }
+  return sentCount;
+}
+
 const resetCodes = new Map();
 
 export const service = {
@@ -1316,7 +1411,7 @@ export const service = {
         .toLowerCase();
     const roomCode = `chatheal-${seg(3)}-${seg(4)}-${seg(3)}`;
 
-    await store.set(COLLECTIONS.LIVE_SESSIONS, id, {
+    const sessionRecord = {
       id,
       title: d.title,
       starts_at: d.starts_at,
@@ -1326,7 +1421,9 @@ export const service = {
       category_id: d.category_id || "",
       category_name: d.category_name || "",
       meeting_url: d.meeting_url || "",
-    });
+      live_notified: false,
+    };
+    await store.set(COLLECTIONS.LIVE_SESSIONS, id, sessionRecord);
     for (const uid of recipientIds) {
       const recId = `${id}_${uid}`;
       await store.set(COLLECTIONS.LIVE_SESSION_RECIPIENTS, recId, {
@@ -1335,31 +1432,82 @@ export const service = {
         user_id: uid,
       });
     }
+    await notifyLiveSessionRecipients(sessionRecord, {
+      mode: "scheduled",
+      recipientIdsOverride: recipientIds,
+    });
     return { id, recipient_count: recipientIds.length };
   },
 
-  async join(u, id) {
-    const s = await store.get(COLLECTIONS.LIVE_SESSIONS, id);
-    let hasAccess = false;
-    if (s) {
-      if (u.role === "admin" || s.client_id === u.id) {
-        hasAccess = true;
-      } else {
-        const rec = await store.get(
-          COLLECTIONS.LIVE_SESSION_RECIPIENTS,
-          `${id}_${u.id}`,
-        );
-        if (rec) {
-          hasAccess = true;
-        } else if (s.category_id) {
-          const mem = await store.get(COLLECTIONS.DIET_MEMBERS, u.id);
-          if (mem && mem.category_id === s.category_id) hasAccess = true;
-        }
+  async resolveLiveSession(idOrRoom) {
+    const key = String(idOrRoom || "").trim();
+    if (!key) return null;
+    const byId = await store.get(COLLECTIONS.LIVE_SESSIONS, key);
+    if (byId) return byId;
+    return await store.findOne(
+      COLLECTIONS.LIVE_SESSIONS,
+      (x) => String(x.room || "").trim() === key,
+    );
+  },
+
+  async hasLiveAccess(u, s) {
+    if (!s || !u) return false;
+    if (u.role === "admin" || s.client_id === u.id) return true;
+    const rec = await store.get(
+      COLLECTIONS.LIVE_SESSION_RECIPIENTS,
+      `${s.id}_${u.id}`,
+    );
+    if (rec) return true;
+    if (s.category_id) {
+      if (s.category_id === "all" || s.category_id.startsWith("health:")) {
+        return true;
       }
+      const mem = await store.get(COLLECTIONS.DIET_MEMBERS, u.id);
+      if (mem && mem.category_id === s.category_id) return true;
     }
+    return false;
+  },
+
+  async liveByRoom(u, idOrRoom) {
+    await runGarbageCollection();
+    const s = await this.resolveLiveSession(idOrRoom);
+    const hasAccess = await this.hasLiveAccess(u, s);
+    ensure(hasAccess, 404, "Live session not found or you do not have access");
+    return {
+      id: s.id,
+      title: s.title,
+      starts_at: s.starts_at,
+      minutes: s.minutes,
+      client_id: s.client_id,
+      room: s.room,
+      category_id: s.category_id || "",
+      category_name: s.category_name || "",
+      meeting_url: s.meeting_url || "",
+    };
+  },
+
+  async join(u, idOrRoom) {
+    const s = await this.resolveLiveSession(idOrRoom);
+    const hasAccess = await this.hasLiveAccess(u, s);
     ensure(hasAccess, 404, "Session not found");
+    if (u.role === "admin") {
+      await notifyLiveSessionRecipients(s, {
+        mode: "started",
+        coachName: u.name || "Coach",
+        createdBy: u.id,
+      });
+    }
+    const sessionSummary = {
+      id: s.id,
+      title: s.title,
+      starts_at: s.starts_at,
+      minutes: s.minutes,
+      room: s.room,
+      category_id: s.category_id || "",
+      category_name: s.category_name || "",
+    };
     if (s.meeting_url) {
-      return { url: s.meeting_url, external: true };
+      return { url: s.meeting_url, external: true, session: sessionSummary };
     }
     const start = Date.parse(s.starts_at);
     const end = start + s.minutes * 60000;
@@ -1372,6 +1520,10 @@ export const service = {
       );
     }
     const domain = config.jitsiDomain || "meet.jit.si";
-    return { url: "https://" + domain + "/" + s.room, external: false };
+    return {
+      url: "https://" + domain + "/" + s.room,
+      external: false,
+      session: sessionSummary,
+    };
   },
 };

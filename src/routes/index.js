@@ -69,6 +69,7 @@ routes.post("/appointments", c.book);
 routes.patch("/appointments/:id", c.reschedule);
 routes.delete("/appointments/:id", c.cancel);
 routes.get("/live-sessions", c.live);
+routes.get("/live-sessions/room/:room", c.liveByRoom);
 routes.post("/live-sessions", admin, c.createLive);
 routes.get("/live-sessions/:id/join", c.join);
 routes.post("/live-sessions/:id/rtc/join", c.rtcJoin);
