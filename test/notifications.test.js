@@ -198,5 +198,5 @@ test("live session notifies only targeted category members or 1-on-1 client on s
   assert.equal(roomLookupC2.body.id, targetSession.id);
 
   const roomLookupC1Forbidden = await call(`/live-sessions/room/${targetSession.room}`, "GET", undefined, c1Cookie);
-  assert.equal(roomLookupC1Forbidden.status, 404);
+  assert.equal(roomLookupC1Forbidden.status, 403);
 });

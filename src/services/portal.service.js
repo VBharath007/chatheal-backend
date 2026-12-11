@@ -1444,9 +1444,10 @@ export const service = {
     if (!key) return null;
     const byId = await store.get(COLLECTIONS.LIVE_SESSIONS, key);
     if (byId) return byId;
+    const lowerKey = key.toLowerCase();
     return await store.findOne(
       COLLECTIONS.LIVE_SESSIONS,
-      (x) => String(x.room || "").trim() === key,
+      (x) => String(x.room || "").trim().toLowerCase() === lowerKey,
     );
   },
 
@@ -1458,12 +1459,20 @@ export const service = {
       `${s.id}_${u.id}`,
     );
     if (rec) return true;
+    const recs = await store.whereEq(
+      COLLECTIONS.LIVE_SESSION_RECIPIENTS,
+      "session_id",
+      s.id,
+    );
+    if (recs.some((r) => r.user_id === u.id)) return true;
     if (s.category_id) {
       if (s.category_id === "all" || s.category_id.startsWith("health:")) {
         return true;
       }
       const mem = await store.get(COLLECTIONS.DIET_MEMBERS, u.id);
       if (mem && mem.category_id === s.category_id) return true;
+      const mems = await store.whereEq(COLLECTIONS.DIET_MEMBERS, "user_id", u.id);
+      if (mems.some((m) => m.category_id === s.category_id)) return true;
     }
     return false;
   },
@@ -1471,8 +1480,13 @@ export const service = {
   async liveByRoom(u, idOrRoom) {
     await runGarbageCollection();
     const s = await this.resolveLiveSession(idOrRoom);
+    ensure(s, 404, "This live session was not found or has already ended.");
     const hasAccess = await this.hasLiveAccess(u, s);
-    ensure(hasAccess, 404, "Live session not found or you do not have access");
+    ensure(
+      hasAccess,
+      403,
+      "You do not have access to this live session. Please sign in with an invited account.",
+    );
     return {
       id: s.id,
       title: s.title,
@@ -1488,6 +1502,7 @@ export const service = {
 
   async join(u, idOrRoom) {
     const s = await this.resolveLiveSession(idOrRoom);
+    ensure(s, 404, "Session not found");
     const hasAccess = await this.hasLiveAccess(u, s);
     ensure(hasAccess, 404, "Session not found");
     if (u.role === "admin") {
