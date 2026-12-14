@@ -31,7 +31,7 @@ test('real workbook import, category isolation, draft, publication, submit, pend
  assert.equal((await call('/report','PUT',{...report,entries:[...entries,entries[0]]},'alice')).status,400);
  assert.equal((await call('/report','PUT',{...report,entries:entries.map((e,i)=>i===0?{...e,quantity:-3}:e)},'alice')).status,400);
  assert.equal((await call('/report','PUT',{...report,submit:false,entries:entries.slice(0,1)},'alice')).status,200);
- let rs=(await call('/reports?date='+today)).body;assert.equal(rs.length,2);assert(rs.every(r=>!r.submitted_at&&r.entries.length===0));
+ let rs=(await call('/reports?date='+today)).body;assert.equal(rs.length,2);assert(rs.every(r=>!r.submitted_at));assert.equal(rs.find(r=>r.name==='alice').entries.length,1);assert.equal(rs.find(r=>r.name==='cara').entries.length,0);
  assert.equal((await call('/report','PUT',report,'alice')).status,200);
  assert.equal((await call('/report','PUT',report,'alice')).status,409);
  rs=(await call('/reports?date='+today)).body;assert.equal(rs.filter(r=>r.submitted_at).length,1);assert.equal(rs.filter(r=>!r.submitted_at).length,1);

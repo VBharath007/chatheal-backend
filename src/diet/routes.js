@@ -907,8 +907,8 @@ async function reports(d, cat) {
         name: r.name,
         date: d,
         items: planItems,
-        entries: x?.submitted_at ? parseJson(x.entries, []) : [],
-        extras: x?.submitted_at ? parseJson(x.extras, []) : [],
+        entries: x ? parseJson(x.entries, []) : [],
+        extras: x ? parseJson(x.extras, []) : [],
         submitted_at: x?.submitted_at || null,
         updated_at: x?.updated_at || null,
       });
@@ -925,10 +925,43 @@ function exportRows(rs) {
   for (const r of rs) {
     for (const i of r.items) {
       const e = r.entries.find(e => e.id === i.id);
-      rows.push([r.date, r.user_id, r.name, r.category_name, r.title, i.meal, i.food, i.planned, e?.status === 'changed' ? e.quantity : e?.status === 'skipped' ? 0 : '', e?.status === 'changed' ? e.unit : '', e?.status || 'Pending', e?.note || '', r.submitted_at || '', i.source, e?.replacement_food || '', e?.calories ?? '', e?.protein ?? '', e?.carbs ?? '', e?.fat ?? '', e?.fiber ?? '']);
+      const actualQty =
+        e?.status === 'skipped'
+          ? 0
+          : e?.quantity != null
+            ? e.quantity
+            : '';
+      const actualUnit =
+        e?.quantity != null && e?.status !== 'skipped'
+          ? e.unit || ''
+          : '';
+      const timeLabel = r.submitted_at || (e && r.updated_at ? `Updated ${r.updated_at}` : '');
+      rows.push([
+        r.date,
+        r.user_id,
+        r.name,
+        r.category_name,
+        r.title,
+        i.meal,
+        i.food,
+        i.planned,
+        actualQty,
+        actualUnit,
+        e?.status || 'Pending',
+        e?.note || '',
+        timeLabel,
+        i.source,
+        e?.replacement_food || '',
+        e?.calories ?? '',
+        e?.protein ?? '',
+        e?.carbs ?? '',
+        e?.fat ?? '',
+        e?.fiber ?? '',
+      ]);
     }
     for (const e of r.extras) {
-      rows.push([r.date, r.user_id, r.name, r.category_name, r.title, 'Extra', e.food, '', e.quantity, e.unit, 'Extra', e.note || '', r.submitted_at, '', '', e.calories ?? '', e.protein ?? '', e.carbs ?? '', e.fat ?? '', e.fiber ?? '']);
+      const timeLabel = r.submitted_at || (r.updated_at ? `Updated ${r.updated_at}` : '');
+      rows.push([r.date, r.user_id, r.name, r.category_name, r.title, 'Extra', e.food, '', e.quantity, e.unit, 'Extra', e.note || '', timeLabel, '', '', e.calories ?? '', e.protein ?? '', e.carbs ?? '', e.fat ?? '', e.fiber ?? '']);
     }
   }
   return rows;
