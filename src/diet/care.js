@@ -94,6 +94,7 @@ const food = z.object({
   food: short.min(1),
   portion: short,
   servings: z.number().positive().max(1000),
+  image: z.string().max(750000).nullable().optional(),
   ...Object.fromEntries(keys.map((k) => [k, amount])),
 });
 const chartSchema = z
@@ -301,6 +302,7 @@ async function submittedReportRows(id, d, includeDrafts = false) {
         portion:
           e.quantity != null ? `${e.quantity} ${e.unit}` : item?.planned || "",
         servings: 1,
+        image: e.image || null,
         ...Object.fromEntries(
           keys.map((k) => [k, e[k] != null ? e[k] : (est?.[k] ?? null)]),
         ),
@@ -312,6 +314,7 @@ async function submittedReportRows(id, d, includeDrafts = false) {
         food: e.food,
         portion: `${e.quantity} ${e.unit}`,
         servings: 1,
+        image: e.image || null,
         ...Object.fromEntries(keys.map((k) => [k, e[k] ?? null])),
       });
     }
@@ -356,8 +359,8 @@ care.get("/workspace", async (req, res, next) => {
         if (c.targets[k] == null) c.targets[k] = excelTargets[k];
       }
     }
+    const autoRows = await submittedReportRows(id, d, true);
     if (!c) {
-      const autoRows = await submittedReportRows(id, d, true);
       if (autoRows.length || excelTargets) {
         c = {
           version: 0,
@@ -365,6 +368,24 @@ care.get("/workspace", async (req, res, next) => {
           targets: { ...p.targets },
           note: "",
           published: autoRows.length > 0,
+        };
+      }
+    } else if (Array.isArray(c.rows) && autoRows.length) {
+      const imageByFood = new Map(
+        autoRows
+          .filter((ar) => ar.image)
+          .map((ar) => [String(ar.food || "").trim().toLowerCase(), ar.image]),
+      );
+      if (imageByFood.size) {
+        c = {
+          ...c,
+          rows: c.rows.map((r) => ({
+            ...r,
+            image:
+              r.image ||
+              imageByFood.get(String(r.food || "").trim().toLowerCase()) ||
+              null,
+          })),
         };
       }
     }
@@ -824,6 +845,80 @@ care.get("/client-plans", admin, async (req, res, next) => {
         return String(a.week).localeCompare(String(b.week));
       });
     res.json({ plans });
+  } catch (err) {
+    next(err);
+  }
+});
+
+care.post("/clear-week", admin, async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const d = date.parse(req.query.date || req.body?.date || today());
+    const p = await profile(id);
+    const wk = weekNumber(p.joined, d);
+
+    let weekStart = d;
+    let weekEnd = d;
+    const joinedMs = Date.parse(p.joined || "");
+    if (Number.isFinite(joinedMs)) {
+      const startMs = joinedMs + (wk - 1) * 7 * 86400000;
+      const endMs = startMs + 6 * 86400000;
+      weekStart = new Date(startMs).toISOString().slice(0, 10);
+      weekEnd = new Date(endMs).toISOString().slice(0, 10);
+    } else {
+      const dMs = Date.parse(d);
+      weekStart = new Date(dMs - 6 * 86400000).toISOString().slice(0, 10);
+      weekEnd = d;
+    }
+
+    const inWeek = (rowDate) =>
+      typeof rowDate === "string" && rowDate >= weekStart && rowDate <= weekEnd;
+
+    const [charts, wellnessRows, reports, logs] = await Promise.all([
+      store.whereEq(COLLECTIONS.CARE_CHARTS, "user_id", id),
+      store.whereEq(COLLECTIONS.CARE_WELLNESS, "user_id", id),
+      store.whereEq(COLLECTIONS.DIET_REPORTS, "user_id", id),
+      store.whereEq(COLLECTIONS.FOOD_LOGS, "user_id", id),
+    ]);
+
+    let clearedCharts = 0;
+    let clearedWellness = 0;
+    let clearedReports = 0;
+    let clearedLogs = 0;
+
+    for (const c of charts) {
+      if (inWeek(c.date) && (await store.remove(COLLECTIONS.CARE_CHARTS, c.id))) {
+        clearedCharts += 1;
+      }
+    }
+    for (const w of wellnessRows) {
+      if (inWeek(w.date) && (await store.remove(COLLECTIONS.CARE_WELLNESS, w.id))) {
+        clearedWellness += 1;
+      }
+    }
+    for (const r of reports) {
+      if (inWeek(r.date) && (await store.remove(COLLECTIONS.DIET_REPORTS, r.id))) {
+        clearedReports += 1;
+      }
+    }
+    for (const l of logs) {
+      if (inWeek(l.date) && (await store.remove(COLLECTIONS.FOOD_LOGS, l.id))) {
+        clearedLogs += 1;
+      }
+    }
+
+    res.json({
+      ok: true,
+      week_number: wk,
+      week_start: weekStart,
+      week_end: weekEnd,
+      cleared: {
+        charts: clearedCharts,
+        wellness: clearedWellness,
+        reports: clearedReports,
+        logs: clearedLogs,
+      },
+    });
   } catch (err) {
     next(err);
   }

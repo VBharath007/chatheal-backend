@@ -49,24 +49,50 @@ async function visiblePlan(user, d) {
   return decode(matches[0] || null);
 }
 
+function calcRowHeight(values, colWidths, hiddenCols = new Set()) {
+  let maxLines = 1;
+  values.forEach((val, idx) => {
+    if (hiddenCols.has(idx + 1)) return;
+    const text = String(val ?? '').trim();
+    if (!text) return;
+    const width = Math.max(8, (colWidths[idx] || 14) - 3);
+    const lines = text
+      .split(/\r?\n/)
+      .reduce((sum, part) => sum + Math.max(1, Math.ceil(part.length / width)), 0);
+    if (lines > maxLines) maxLines = lines;
+  });
+  return Math.max(28, maxLines * 17 + 12);
+}
+
 async function workbookResponse(res, rows, filename) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Daily Report');
   rows.forEach(r => ws.addRow(r));
 
-  const colWidths = [13, 10, 18, 24, 26, 14, 34, 14, 12, 9, 13, 22, 18, 24, 20, 12, 11, 11, 10, 10];
+  const colWidths = [15, 10, 20, 32, 38, 18, 48, 20, 19, 12, 15, 30, 22, 26, 26, 16, 13, 12, 11, 11];
+  const centerCols = new Set([1, 8, 9, 10, 11, 13, 16, 17, 18, 19, 20]);
   ws.columns.forEach((c, idx) => {
     c.width = colWidths[idx] || 14;
-    c.alignment = { vertical: 'middle', wrapText: true };
+    c.alignment = {
+      vertical: 'middle',
+      horizontal: centerCols.has(idx + 1) ? 'center' : 'left',
+      wrapText: true,
+    };
   });
   // Hide raw technical User ID column for a cleaner sheet
   ws.getColumn(2).hidden = true;
 
   const headerRow = ws.getRow(1);
-  headerRow.height = 28;
-  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+  headerRow.height = 34;
+  headerRow.font = { name: 'Calibri', bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
   headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
-  headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
+  headerRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: centerCols.has(colNumber) ? 'center' : 'left',
+      wrapText: true,
+    };
+  });
 
   const statusColors = {
     Pending: { fill: 'FFFEF3C7', font: 'FF92400E' },
@@ -75,26 +101,43 @@ async function workbookResponse(res, rows, filename) {
     skipped: { fill: 'FFFEE2E2', font: 'FF991B1B' },
     Extra: { fill: 'FFF3E8FF', font: 'FF6B21A8' },
   };
-  const thinBorder = {
-    top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+  const makeBorder = (isGroupStart) => ({
+    top: { style: isGroupStart ? 'medium' : 'thin', color: { argb: isGroupStart ? 'FFCBD5E1' : 'FFE2E8F0' } },
     left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
     bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
     right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
-  };
+  });
 
+  const hiddenMainCols = new Set([2]);
+  let prevGroupKey = '';
   for (let rIdx = 2; rIdx <= ws.rowCount; rIdx++) {
     const row = ws.getRow(rIdx);
-    row.height = 22;
+    const rawRow = rows[rIdx - 1] || [];
+    const groupKey = `${rawRow[0] || ''}|${rawRow[1] || ''}|${rawRow[5] || ''}`;
+    const isGroupStart = rIdx > 2 && groupKey !== prevGroupKey;
+    prevGroupKey = groupKey;
+
+    row.height = calcRowHeight(rawRow, colWidths, hiddenMainCols);
     const zebra = rIdx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+    const border = makeBorder(isGroupStart);
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      cell.border = thinBorder;
+      cell.border = border;
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+      cell.font = { name: 'Calibri', size: 10.5, color: { argb: 'FF1E293B' } };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: centerCols.has(colNumber) ? 'center' : 'left',
+        wrapText: true,
+      };
+      if (colNumber === 6) {
+        cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F4C3A' } };
+      }
       if (colNumber === 11) {
         const badge = statusColors[String(cell.value || '')];
         if (badge) {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: badge.fill } };
-          cell.font = { bold: true, color: { argb: badge.font } };
-          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+          cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: badge.font } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
         }
       }
     });
@@ -105,34 +148,65 @@ async function workbookResponse(res, rows, filename) {
 
   // Second clean sheet: Simple Summary without technical columns
   const simple = wb.addWorksheet('Simple Summary');
-  simple.addRow(['Date', 'Client', 'Category', 'Meal', 'Food', 'Quantity', 'Status', 'Notes', 'Calories (kcal)']);
+  const simpleRows = [['Date', 'Client', 'Category', 'Meal', 'Food', 'Quantity', 'Status', 'Notes', 'Calories (kcal)']];
+  simple.addRow(simpleRows[0]);
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
     const qty = r[8] !== '' && r[8] != null ? `${r[8]} ${r[9] || ''}`.trim() : (r[7] || '-');
-    simple.addRow([r[0], r[2], r[3], r[5], r[6], qty, r[10], r[11] || '', r[15] ?? '']);
+    const sr = [r[0], r[2], r[3], r[5], r[6], qty, r[10], r[11] || '', r[15] ?? ''];
+    simpleRows.push(sr);
+    simple.addRow(sr);
   }
-  const simpleWidths = [13, 18, 24, 14, 34, 16, 13, 24, 14];
+  const simpleWidths = [15, 20, 32, 18, 48, 20, 15, 30, 16];
+  const simpleCenterCols = new Set([1, 6, 7, 9]);
   simple.columns.forEach((c, idx) => {
     c.width = simpleWidths[idx] || 16;
-    c.alignment = { vertical: 'middle', wrapText: true };
+    c.alignment = {
+      vertical: 'middle',
+      horizontal: simpleCenterCols.has(idx + 1) ? 'center' : 'left',
+      wrapText: true,
+    };
   });
   const sHead = simple.getRow(1);
-  sHead.height = 28;
-  sHead.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+  sHead.height = 34;
+  sHead.font = { name: 'Calibri', bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
   sHead.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+  sHead.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: simpleCenterCols.has(colNumber) ? 'center' : 'left',
+      wrapText: true,
+    };
+  });
+  let prevSimpleGroup = '';
   for (let rIdx = 2; rIdx <= simple.rowCount; rIdx++) {
     const row = simple.getRow(rIdx);
-    row.height = 22;
+    const rawRow = simpleRows[rIdx - 1] || [];
+    const groupKey = `${rawRow[0] || ''}|${rawRow[1] || ''}|${rawRow[3] || ''}`;
+    const isGroupStart = rIdx > 2 && groupKey !== prevSimpleGroup;
+    prevSimpleGroup = groupKey;
+
+    row.height = calcRowHeight(rawRow, simpleWidths);
     const zebra = rIdx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+    const border = makeBorder(isGroupStart);
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      cell.border = thinBorder;
+      cell.border = border;
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+      cell.font = { name: 'Calibri', size: 10.5, color: { argb: 'FF1E293B' } };
+      cell.alignment = {
+        vertical: 'middle',
+        horizontal: simpleCenterCols.has(colNumber) ? 'center' : 'left',
+        wrapText: true,
+      };
+      if (colNumber === 4) {
+        cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F4C3A' } };
+      }
       if (colNumber === 7) {
         const badge = statusColors[String(cell.value || '')];
         if (badge) {
           cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: badge.fill } };
-          cell.font = { bold: true, color: { argb: badge.font } };
-          cell.alignment = { vertical: 'middle', horizontal: 'center' };
+          cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: badge.font } };
+          cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
         }
       }
     });
