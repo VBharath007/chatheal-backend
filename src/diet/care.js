@@ -371,23 +371,30 @@ care.get("/workspace", async (req, res, next) => {
         };
       }
     } else if (Array.isArray(c.rows) && autoRows.length) {
-      const imageByFood = new Map(
-        autoRows
-          .filter((ar) => ar.image)
-          .map((ar) => [String(ar.food || "").trim().toLowerCase(), ar.image]),
+      const autoByFood = new Map(
+        autoRows.map((ar) => [String(ar.food || "").trim().toLowerCase(), ar]),
       );
-      if (imageByFood.size) {
-        c = {
-          ...c,
-          rows: c.rows.map((r) => ({
-            ...r,
-            image:
-              r.image ||
-              imageByFood.get(String(r.food || "").trim().toLowerCase()) ||
-              null,
-          })),
+      const updatedRows = c.rows.map((r) => {
+        const match = autoByFood.get(String(r.food || "").trim().toLowerCase());
+        return {
+          ...r,
+          image: r.image || match?.image || null,
+          portion: r.portion || match?.portion || "",
         };
+      });
+      if (isAdmin) {
+        const existingNames = new Set(
+          updatedRows.map((r) => String(r.food || "").trim().toLowerCase()),
+        );
+        for (const ar of autoRows) {
+          const key = String(ar.food || "").trim().toLowerCase();
+          if (key && !existingNames.has(key)) {
+            existingNames.add(key);
+            updatedRows.push(ar);
+          }
+        }
       }
+      c = { ...c, rows: updatedRows.slice(0, 100) };
     }
     const [allFiles, allCharts, userRecipients, allPlans, w] = await Promise.all([
       store.whereEq(COLLECTIONS.CARE_FILES, "user_id", id),
