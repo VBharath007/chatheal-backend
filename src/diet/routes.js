@@ -568,7 +568,7 @@ diet.get('/plans/:id/source.xlsx', admin, async (req, res, next) => {
     const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
     ensure(p, 404, 'Plan not found');
     const rawName = (p.source_file_name || `${p.title || 'diet-plan'}.xlsx`).replace(/[^a-zA-Z0-9._-]/g, '_');
-    const fileName = rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`;
+    const fileName = (rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`).replace(/(\.xlsx)+$/i, '.xlsx');
 
     let buf;
     if (p.source_file_base64) {
@@ -616,7 +616,7 @@ diet.get('/plans/:id/source-preview', admin, async (req, res, next) => {
   try {
     const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
     ensure(p, 404, 'Plan not found');
-    const fileName = p.source_file_name || `${p.title || 'diet-plan'}.xlsx`;
+    const fileName = (p.source_file_name || `${p.title || 'diet-plan'}.xlsx`).replace(/(\.xlsx)+$/i, '.xlsx');
     let sheetName = p.title || 'Diet Plan';
     let rows = [];
 
@@ -657,6 +657,66 @@ diet.get('/plans/:id/source-preview', admin, async (req, res, next) => {
     }
 
     res.json({ filename: fileName, sheetName, rows });
+  } catch (err) { next(err); }
+});
+
+diet.put('/plans/:id/source-rows', admin, async (req, res, next) => {
+  try {
+    const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
+    ensure(p, 404, 'Plan not found');
+    const { rows } = z.object({
+      rows: z.array(z.array(z.string().max(6000)).min(1).max(50)).min(2).max(30),
+    }).parse(req.body);
+
+    const headers = rows[0].map(h => String(h || '').trim());
+    const dayCol = Math.max(0, headers.findIndex(h => h.toLowerCase() === 'day'));
+    const items = [];
+    const seen = new Set();
+
+    for (let r = 1; r < rows.length; r++) {
+      const row = rows[r];
+      const label = String(row[dayCol] || '').trim();
+      if (!label) continue;
+      const day = days.findIndex(
+        d => d.toLowerCase() === label.toLowerCase() || d.slice(0, 3).toLowerCase() === label.toLowerCase(),
+      );
+      ensure(day >= 0, 400, `Unrecognised day on row ${r + 1}: ${label}`);
+      ensure(!seen.has(day), 400, `Duplicate ${label} row`);
+      seen.add(day);
+
+      for (let k = 0; k < headers.length; k++) {
+        if (k === dayCol) continue;
+        const source = String(row[k] || '').trim();
+        if (!source) continue;
+        const meal = headers[k];
+        ensure(meal, 400, `Missing meal header in column ${k + 1}`);
+        const parts = /water/i.test(meal) ? [source] : source.split(/\s*\+\s*/).filter(Boolean);
+        parts.forEach(food =>
+          items.push({ id: randomUUID(), day, meal, food, planned: '', source }),
+        );
+      }
+    }
+    ensure(items.length > 0 && items.length <= 500, 400, 'At least one meal item is required.');
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet(p.title ? String(p.title).slice(0, 28) : 'Diet Plan');
+    rows.forEach(r => ws.addRow(r));
+    ws.columns.forEach((c, idx) => {
+      c.width = idx === dayCol ? 15 : 32;
+      c.alignment = { vertical: 'middle', wrapText: true };
+    });
+    const h = ws.getRow(1);
+    h.height = 28;
+    h.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+    const buf = Buffer.from(await wb.xlsx.writeBuffer());
+
+    await store.update(COLLECTIONS.DIET_PLANS, p.id, {
+      items,
+      source_file_base64: buf.toString('base64'),
+      updated_at: new Date().toISOString(),
+    });
+    res.json({ ok: true, id: p.id, items, item_count: items.length });
   } catch (err) { next(err); }
 });
 
