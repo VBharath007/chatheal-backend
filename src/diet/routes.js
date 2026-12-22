@@ -28,6 +28,8 @@ const planSchema = z.object({
   target_user_ids: z.array(z.string().min(1).max(100)).max(200).optional(),
   title: z.string().trim().min(1).max(150),
   items: z.array(item).min(1).max(500),
+  source_file_name: z.string().trim().max(200).optional(),
+  source_file_base64: z.string().max(700000).optional(),
 }).refine(p => new Set(p.items.map(i => i.id)).size === p.items.length, 'Duplicate item IDs');
 
 const parseJson = (v, fb = []) => {
@@ -402,12 +404,15 @@ diet.get('/plans', admin, async (req, res, next) => {
       plans
         .map(p => {
           const names = recByPlan.get(p.id) || [];
+          const { source_file_base64: _b64, ...rest } = decode(p);
           return {
-            ...decode(p),
+            ...rest,
             recipient_count: names.length,
             recipient_names: names,
             program_week: p.program_week || null,
             target_user_ids: Array.isArray(p.target_user_ids) ? p.target_user_ids : [],
+            source_file_name: p.source_file_name || '',
+            has_source_file: Boolean(_b64),
           };
         })
         .sort((a, b) => String(b.week).localeCompare(String(a.week))),
@@ -451,6 +456,8 @@ diet.post('/plans', admin, async (req, res, next) => {
       status: old?.status || 'draft',
       created_by: old?.created_by || req.user.id,
       published_at: old?.published_at || null,
+      source_file_name: p.source_file_name || old?.source_file_name || '',
+      source_file_base64: p.source_file_base64 || old?.source_file_base64 || '',
     });
     res.json({ id });
   } catch (err) { next(err); }
@@ -536,6 +543,8 @@ diet.post('/plans/:id/publish', admin, async (req, res, next) => {
 const updatePlanSchema = z.object({
   title: z.string().trim().min(1).max(150),
   items: z.array(item).min(1).max(500),
+  source_file_name: z.string().trim().max(200).optional(),
+  source_file_base64: z.string().max(700000).optional(),
 }).refine(p => new Set(p.items.map(i => i.id)).size === p.items.length, 'Duplicate item IDs');
 
 diet.put('/plans/:id', admin, async (req, res, next) => {
@@ -546,9 +555,108 @@ diet.put('/plans/:id', admin, async (req, res, next) => {
     await store.update(COLLECTIONS.DIET_PLANS, p.id, {
       title: body.title,
       items: body.items,
+      source_file_name: body.source_file_name || p.source_file_name || '',
+      source_file_base64: body.source_file_base64 || p.source_file_base64 || '',
       updated_at: new Date().toISOString(),
     });
     res.json({ ok: true, id: p.id });
+  } catch (err) { next(err); }
+});
+
+diet.get('/plans/:id/source.xlsx', admin, async (req, res, next) => {
+  try {
+    const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
+    ensure(p, 404, 'Plan not found');
+    const rawName = (p.source_file_name || `${p.title || 'diet-plan'}.xlsx`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const fileName = rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`;
+
+    let buf;
+    if (p.source_file_base64) {
+      buf = Buffer.from(p.source_file_base64, 'base64');
+    } else {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet(p.title ? String(p.title).slice(0, 28) : 'Diet Plan');
+      const items = parseJson(p.items, []);
+      const meals = [...new Set(items.map(i => i.meal))];
+      ws.addRow(['Day', ...meals]);
+      for (let dIdx = 0; dIdx < 7; dIdx++) {
+        const dayItems = items.filter(i => i.day === dIdx);
+        if (!dayItems.length) continue;
+        ws.addRow([
+          days[dIdx],
+          ...meals.map(m =>
+            dayItems
+              .filter(i => i.meal === m)
+              .map(i => (i.planned ? `${i.food} (${i.planned})` : i.food))
+              .join(' + '),
+          ),
+        ]);
+      }
+      ws.columns.forEach((c, idx) => {
+        c.width = idx === 0 ? 15 : 32;
+        c.alignment = { vertical: 'middle', wrapText: true };
+      });
+      const h = ws.getRow(1);
+      h.height = 28;
+      h.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+      h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+      buf = Buffer.from(await wb.xlsx.writeBuffer());
+    }
+
+    res.set({
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': `attachment; filename="${fileName}"`,
+      'Cache-Control': 'no-store',
+    });
+    res.send(buf);
+  } catch (err) { next(err); }
+});
+
+diet.get('/plans/:id/source-preview', admin, async (req, res, next) => {
+  try {
+    const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
+    ensure(p, 404, 'Plan not found');
+    const fileName = p.source_file_name || `${p.title || 'diet-plan'}.xlsx`;
+    let sheetName = p.title || 'Diet Plan';
+    let rows = [];
+
+    if (p.source_file_base64) {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(Buffer.from(p.source_file_base64, 'base64'));
+      const ws = wb.worksheets[0];
+      if (ws) {
+        sheetName = ws.name || sheetName;
+        for (let r = 1; r <= ws.rowCount; r++) {
+          const row = ws.getRow(r);
+          const vals = [];
+          for (let c = 1; c <= ws.columnCount; c++) {
+            vals.push(cellText(row.getCell(c)).trim());
+          }
+          if (vals.some(Boolean)) rows.push(vals);
+        }
+      }
+    }
+
+    if (!rows.length) {
+      const items = parseJson(p.items, []);
+      const meals = [...new Set(items.map(i => i.meal))];
+      rows.push(['Day', ...meals]);
+      for (let dIdx = 0; dIdx < 7; dIdx++) {
+        const dayItems = items.filter(i => i.day === dIdx);
+        if (!dayItems.length) continue;
+        rows.push([
+          days[dIdx],
+          ...meals.map(m =>
+            dayItems
+              .filter(i => i.meal === m)
+              .map(i => (i.planned ? `${i.food} (${i.planned})` : i.food))
+              .join(' + '),
+          ),
+        ]);
+      }
+    }
+
+    res.json({ filename: fileName, sheetName, rows });
   } catch (err) { next(err); }
 });
 
