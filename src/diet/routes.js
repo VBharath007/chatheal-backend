@@ -1135,6 +1135,89 @@ function exportRows(rs) {
   return rows;
 }
 
+function resolveReportRange(period, refDate) {
+  const d = date.parse(refDate || todayIST());
+  if (period === 'week') {
+    const start = addDays(d, -weekday(d));
+    return { start, end: addDays(start, 6) };
+  }
+  if (period === 'month') {
+    const [y, m] = d.split('-').map(Number);
+    const start = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-01`;
+    const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const end = `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    return { start, end };
+  }
+  if (period === '6months') {
+    const dt = new Date(`${d}T00:00:00Z`);
+    dt.setUTCMonth(dt.getUTCMonth() - 6);
+    return { start: dt.toISOString().slice(0, 10), end: d };
+  }
+  if (period === 'all') {
+    return { start: '2020-01-01', end: '2099-12-31' };
+  }
+  return { start: d, end: d };
+}
+
+async function reportsForDateRange(startDate, endDate, cat = '', userId = '') {
+  const [allPlans, allRecipients, allReports] = await Promise.all([
+    store.list(COLLECTIONS.DIET_PLANS),
+    store.list(COLLECTIONS.DIET_RECIPIENTS),
+    store.list(COLLECTIONS.DIET_REPORTS),
+  ]);
+  const matchingPlans = allPlans.filter(
+    p =>
+      p.status === 'published' &&
+      addDays(p.week, 6) >= startDate &&
+      p.week <= endDate &&
+      (!cat || p.category_id === cat),
+  );
+  const reportMap = new Map(
+    allReports
+      .filter(x => x.date >= startDate && x.date <= endDate && (!userId || x.user_id === userId))
+      .map(x => [`${x.plan_id}_${x.user_id}_${x.date}`, x]),
+  );
+
+  const rows = [];
+  for (const p of matchingPlans) {
+    const allItems = parseJson(p.items, []);
+    const recs = allRecipients.filter(
+      r => r.plan_id === p.id && (!userId || r.user_id === userId),
+    );
+    if (!recs.length) continue;
+
+    for (let offset = 0; offset < 7; offset++) {
+      const d = addDays(p.week, offset);
+      if (d < startDate || d > endDate) continue;
+      const planItems = allItems.filter(i => i.day === weekday(d));
+      if (!planItems.length) continue;
+
+      for (const r of recs) {
+        const x = reportMap.get(`${p.id}_${r.user_id}_${d}`);
+        rows.push({
+          plan_id: p.id,
+          category_id: p.category_id,
+          category_name: p.category_name,
+          title: p.title,
+          user_id: r.user_id,
+          name: r.name,
+          date: d,
+          items: planItems,
+          entries: x ? parseJson(x.entries, []) : [],
+          extras: x ? parseJson(x.extras, []) : [],
+          submitted_at: x?.submitted_at || null,
+          updated_at: x?.updated_at || null,
+        });
+      }
+    }
+  }
+  return rows.sort((a, b) =>
+    String(a.date).localeCompare(String(b.date)) ||
+    String(a.category_name).localeCompare(String(b.category_name)) ||
+    String(a.name).localeCompare(String(b.name)),
+  );
+}
+
 diet.get('/reports', admin, async (req, res, next) => {
   try {
     const d = date.parse(req.query.date || todayIST());
@@ -1146,10 +1229,96 @@ diet.get('/reports', admin, async (req, res, next) => {
 
 diet.get('/reports.xlsx', admin, async (req, res, next) => {
   try {
+    const period = z.enum(['day', 'week', 'month', '6months', 'all']).default('day').parse(req.query.period || 'day');
     const d = date.parse(req.query.date || todayIST());
-    let rs = await reports(d, req.query.category_id ? String(req.query.category_id) : '');
-    if (req.query.user_id) rs = rs.filter(r => r.user_id === req.query.user_id);
-    await workbookResponse(res, exportRows(rs), 'ChatHeal-daily-' + d);
+    const cat = req.query.category_id ? String(req.query.category_id) : '';
+    const userId = req.query.user_id ? String(req.query.user_id) : '';
+
+    if (period === 'day') {
+      let rs = await reports(d, cat);
+      if (userId) rs = rs.filter(r => r.user_id === userId);
+      return await workbookResponse(res, exportRows(rs), 'ChatHeal-daily-' + d);
+    }
+
+    const { start, end } = resolveReportRange(period, d);
+    const rs = await reportsForDateRange(start, end, cat, userId);
+    const fileLabel = period === 'all' ? 'ChatHeal-all-reports' : `ChatHeal-${period}-${start}-to-${end}`;
+    await workbookResponse(res, exportRows(rs), fileLabel);
+  } catch (err) { next(err); }
+});
+
+diet.post('/reports/clear', admin, async (req, res, next) => {
+  try {
+    const body = z.object({
+      period: z.enum(['week', 'month', '6months', 'all']),
+      date: date.optional(),
+      category_id: z.string().optional(),
+      user_id: z.string().optional(),
+    }).parse(req.body || {});
+
+    const { start, end } = resolveReportRange(body.period, body.date || todayIST());
+    const cat = String(body.category_id || '').trim();
+    const userId = String(body.user_id || '').trim();
+
+    let allowedUserIds = null;
+    if (userId) {
+      allowedUserIds = new Set([userId]);
+    } else if (cat) {
+      const members = await store.whereEq(COLLECTIONS.DIET_MEMBERS, 'category_id', cat);
+      allowedUserIds = new Set(members.map(m => m.user_id));
+    }
+
+    const matchesFilter = (row) =>
+      typeof row.date === 'string' &&
+      row.date >= start &&
+      row.date <= end &&
+      (!allowedUserIds || allowedUserIds.has(row.user_id));
+
+    const [allReports, allCharts, allWellness, allLogs] = await Promise.all([
+      store.list(COLLECTIONS.DIET_REPORTS),
+      store.list(COLLECTIONS.CARE_CHARTS),
+      store.list(COLLECTIONS.CARE_WELLNESS),
+      store.list(COLLECTIONS.FOOD_LOGS),
+    ]);
+
+    let clearedReports = 0;
+    let clearedCharts = 0;
+    let clearedWellness = 0;
+    let clearedLogs = 0;
+
+    for (const r of allReports) {
+      if (matchesFilter(r) && (await store.remove(COLLECTIONS.DIET_REPORTS, r.id))) {
+        clearedReports += 1;
+      }
+    }
+    for (const c of allCharts) {
+      if (matchesFilter(c) && (await store.remove(COLLECTIONS.CARE_CHARTS, c.id))) {
+        clearedCharts += 1;
+      }
+    }
+    for (const w of allWellness) {
+      if (matchesFilter(w) && (await store.remove(COLLECTIONS.CARE_WELLNESS, w.id))) {
+        clearedWellness += 1;
+      }
+    }
+    for (const l of allLogs) {
+      if (matchesFilter(l) && (await store.remove(COLLECTIONS.FOOD_LOGS, l.id))) {
+        clearedLogs += 1;
+      }
+    }
+
+    res.json({
+      ok: true,
+      period: body.period,
+      start_date: start,
+      end_date: end,
+      cleared: {
+        reports: clearedReports,
+        charts: clearedCharts,
+        wellness: clearedWellness,
+        logs: clearedLogs,
+      },
+    });
   } catch (err) { next(err); }
 });
 
