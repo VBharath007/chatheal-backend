@@ -1227,6 +1227,211 @@ diet.get('/reports', admin, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+function fmtShortDate(iso) {
+  const [y, m, d] = String(iso || '').split('-');
+  if (!y || !m || !d) return String(iso || '');
+  return `${d}/${m}/${y.slice(-2)}`;
+}
+
+async function groupedWorkbookResponse(res, reportRecords, filename) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Weekly Report');
+  const colWidths = [20, 30, 18, 46, 18, 18, 14, 28, 15];
+  const centerCols = new Set([5, 6, 7, 9]);
+  ws.columns = colWidths.map((w, idx) => ({
+    width: w,
+    alignment: {
+      vertical: 'middle',
+      horizontal: centerCols.has(idx + 1) ? 'center' : 'left',
+      wrapText: true,
+    },
+  }));
+
+  const statusColors = {
+    Pending: { fill: 'FFFEF3C7', font: 'FF92400E' },
+    Taken: { fill: 'FFDCFCE7', font: 'FF166534' },
+    Changed: { fill: 'FFDBEAFE', font: 'FF1E40AF' },
+    Skipped: { fill: 'FFFEE2E2', font: 'FF991B1B' },
+    Extra: { fill: 'FFF3E8FF', font: 'FF6B21A8' },
+  };
+  const cellBorder = {
+    top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+  };
+
+  if (!reportRecords.length) {
+    const emptyRow = ws.addRow(['No diet report records found for this selected range.']);
+    emptyRow.height = 28;
+    emptyRow.font = { name: 'Calibri', size: 11, italic: true, color: { argb: 'FF64748B' } };
+  } else {
+    const byWeek = new Map();
+    for (const r of reportRecords) {
+      const wk = addDays(r.date, -weekday(r.date));
+      if (!byWeek.has(wk)) byWeek.set(wk, []);
+      byWeek.get(wk).push(r);
+    }
+
+    const sortedWeeks = Array.from(byWeek.keys()).sort();
+    for (const wk of sortedWeeks) {
+      const wkEnd = addDays(wk, 6);
+      const bannerRow = ws.addRow([`WEEK REPORT: ${fmtShortDate(wk)} to ${fmtShortDate(wkEnd)}`]);
+      bannerRow.height = 34;
+      ws.mergeCells(bannerRow.number, 1, bannerRow.number, 9);
+      const bCell = bannerRow.getCell(1);
+      bCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+      bCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+      bCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+      // 2 blank spacer rows below week banner
+      ws.addRow([]).height = 12;
+      ws.addRow([]).height = 12;
+
+      const byDate = new Map();
+      for (const r of byWeek.get(wk)) {
+        if (!byDate.has(r.date)) byDate.set(r.date, []);
+        byDate.get(r.date).push(r);
+      }
+
+      const sortedDates = Array.from(byDate.keys()).sort();
+      for (const d of sortedDates) {
+        const dayName = days[weekday(d)] || d;
+        const dayRow = ws.addRow([`${dayName}  (${fmtShortDate(d)})`]);
+        dayRow.height = 26;
+        ws.mergeCells(dayRow.number, 1, dayRow.number, 9);
+        const dCell = dayRow.getCell(1);
+        dCell.font = { name: 'Calibri', size: 11.5, bold: true, color: { argb: 'FF0F4C3A' } };
+        dCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6F4F1' } };
+        dCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+        dCell.border = {
+          top: { style: 'medium', color: { argb: 'FF99F6E4' } },
+          bottom: { style: 'thin', color: { argb: 'FF99F6E4' } },
+        };
+
+        const headRow = ws.addRow(['Client', 'Package', 'Meal', 'Food', 'Planned', 'Actual Taken', 'Status', 'Notes', 'Calories (kcal)']);
+        headRow.height = 26;
+        headRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+          cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF134E4A' } };
+          cell.alignment = {
+            vertical: 'middle',
+            horizontal: centerCols.has(colNumber) ? 'center' : 'left',
+            wrapText: true,
+          };
+          cell.border = cellBorder;
+        });
+
+        let rowCounter = 0;
+        for (const r of byDate.get(d)) {
+          for (const i of r.items) {
+            const e = r.entries.find(x => x.id === i.id);
+            const st =
+              e?.status === 'planned'
+                ? 'Taken'
+                : e?.status === 'changed'
+                  ? 'Changed'
+                  : e?.status === 'skipped'
+                    ? 'Skipped'
+                    : 'Pending';
+            const actual =
+              e?.status === 'skipped'
+                ? 'Not eaten'
+                : e?.quantity != null
+                  ? `${e.quantity} ${e.unit || ''}`.trim()
+                  : e?.status === 'planned'
+                    ? 'As planned'
+                    : '-';
+            const foodText = e?.replacement_food
+              ? `${i.food} (Ate: ${e.replacement_food})`
+              : i.food;
+            const vals = [
+              r.name || 'Client',
+              r.category_name || '',
+              i.meal,
+              foodText,
+              i.planned || '-',
+              actual,
+              st,
+              e?.note || '',
+              e?.calories ?? '',
+            ];
+            const row = ws.addRow(vals);
+            row.height = calcRowHeight(vals, colWidths);
+            const zebra = rowCounter % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+            rowCounter += 1;
+            row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+              cell.border = cellBorder;
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+              cell.font = { name: 'Calibri', size: 10.5, color: { argb: 'FF1E293B' } };
+              cell.alignment = {
+                vertical: 'middle',
+                horizontal: centerCols.has(colNumber) ? 'center' : 'left',
+                wrapText: true,
+              };
+              if (colNumber === 3) {
+                cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F4C3A' } };
+              }
+              if (colNumber === 7) {
+                const badge = statusColors[st];
+                if (badge) {
+                  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: badge.fill } };
+                  cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: badge.font } };
+                }
+              }
+            });
+          }
+          for (const e of r.extras) {
+            const vals = [
+              r.name || 'Client',
+              r.category_name || '',
+              'Extra',
+              e.food,
+              '-',
+              `${e.quantity} ${e.unit}`.trim(),
+              'Extra',
+              e.note || '',
+              e.calories ?? '',
+            ];
+            const row = ws.addRow(vals);
+            row.height = calcRowHeight(vals, colWidths);
+            const zebra = rowCounter % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+            rowCounter += 1;
+            row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+              cell.border = cellBorder;
+              cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+              cell.font = { name: 'Calibri', size: 10.5, color: { argb: 'FF1E293B' } };
+              cell.alignment = {
+                vertical: 'middle',
+                horizontal: centerCols.has(colNumber) ? 'center' : 'left',
+                wrapText: true,
+              };
+              if (colNumber === 7) {
+                const badge = statusColors.Extra;
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: badge.fill } };
+                cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: badge.font } };
+              }
+            });
+          }
+        }
+
+        // Blank spacer row after each day
+        ws.addRow([]).height = 14;
+      }
+
+      // Extra spacer row after each week
+      ws.addRow([]).height = 16;
+    }
+  }
+
+  res.set({
+    'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'Content-Disposition': `attachment; filename="${filename}.xlsx"`,
+    'Cache-Control': 'no-store',
+  });
+  res.send(Buffer.from(await wb.xlsx.writeBuffer()));
+}
+
 diet.get('/reports.xlsx', admin, async (req, res, next) => {
   try {
     const period = z.enum(['day', 'week', 'month', '6months', 'all']).default('day').parse(req.query.period || 'day');
@@ -1243,7 +1448,7 @@ diet.get('/reports.xlsx', admin, async (req, res, next) => {
     const { start, end } = resolveReportRange(period, d);
     const rs = await reportsForDateRange(start, end, cat, userId);
     const fileLabel = period === 'all' ? 'ChatHeal-all-reports' : `ChatHeal-${period}-${start}-to-${end}`;
-    await workbookResponse(res, exportRows(rs), fileLabel);
+    await groupedWorkbookResponse(res, rs, fileLabel);
   } catch (err) { next(err); }
 });
 
