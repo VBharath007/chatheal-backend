@@ -842,6 +842,7 @@ care.get("/client-plans", admin, async (req, res, next) => {
         program_week: p.program_week ?? null,
         status: p.status,
         published_at: p.published_at || null,
+        source_file_name: p.source_file_name || "",
         recipient_names: namesByPlan.get(p.id) || [],
         items: Array.isArray(p.items) ? p.items : [],
       }))

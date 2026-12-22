@@ -1138,7 +1138,9 @@ function exportRows(rs) {
 diet.get('/reports', admin, async (req, res, next) => {
   try {
     const d = date.parse(req.query.date || todayIST());
-    res.json(await reports(d, req.query.category_id ? String(req.query.category_id) : ''));
+    let rs = await reports(d, req.query.category_id ? String(req.query.category_id) : '');
+    if (req.query.user_id) rs = rs.filter(r => r.user_id === String(req.query.user_id));
+    res.json(rs);
   } catch (err) { next(err); }
 });
 
