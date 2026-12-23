@@ -1227,6 +1227,51 @@ diet.get('/reports', admin, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+diet.put('/reports/review', admin, async (req, res, next) => {
+  try {
+    const b = z.object({
+      plan_id: z.string().min(1),
+      user_id: z.string().min(1),
+      date,
+      submit: z.boolean().default(true),
+      entries: z.array(entry).max(500).default([]),
+      extras: z.array(extra).max(30).default([]),
+    }).parse(req.body);
+
+    const reportId = `${b.plan_id}_${b.user_id}_${b.date}`;
+    const existing = await store.get(COLLECTIONS.DIET_REPORTS, reportId);
+    const oldEntries = existing ? parseJson(existing.entries, []) : [];
+    const oldExtras = existing ? parseJson(existing.extras, []) : [];
+
+    const mergedEntries = b.entries.map(en => {
+      const prev = oldEntries.find(x => x.id === en.id);
+      return { ...en, image: en.image ?? prev?.image };
+    });
+    const mergedExtras = b.extras.map((ex, idx) => {
+      const prev = oldExtras[idx];
+      return { ...ex, image: ex.image ?? prev?.image };
+    });
+
+    const now = new Date().toISOString();
+    const submittedAt = b.submit ? (existing?.submitted_at || now) : (existing?.submitted_at || null);
+
+    await store.set(COLLECTIONS.DIET_REPORTS, reportId, {
+      id: reportId,
+      plan_id: b.plan_id,
+      user_id: b.user_id,
+      date: b.date,
+      entries: mergedEntries,
+      extras: mergedExtras,
+      submitted_at: submittedAt,
+      reviewed_by_admin: true,
+      reviewed_at: now,
+      updated_at: now,
+    });
+
+    res.json({ ok: true, id: reportId, submitted_at: submittedAt, reviewed_at: now });
+  } catch (err) { next(err); }
+});
+
 function fmtShortDate(iso) {
   const [y, m, d] = String(iso || '').split('-');
   if (!y || !m || !d) return String(iso || '');
