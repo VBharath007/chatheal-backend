@@ -563,10 +563,21 @@ diet.put('/plans/:id', admin, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-diet.get('/plans/:id/source.xlsx', admin, async (req, res, next) => {
+async function canReadPlan(user, plan) {
+  if (!user || !plan) return false;
+  if (user.role === 'admin') return true;
+  if (plan.status !== 'published') return false;
+  if (Array.isArray(plan.target_user_ids) && plan.target_user_ids.includes(user.id)) {
+    return true;
+  }
+  const recs = await store.whereEq(COLLECTIONS.DIET_RECIPIENTS, 'user_id', user.id);
+  return recs.some(r => r.plan_id === plan.id);
+}
+
+diet.get('/plans/:id/source.xlsx', async (req, res, next) => {
   try {
     const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
-    ensure(p, 404, 'Plan not found');
+    ensure(await canReadPlan(req.user, p), 404, 'Plan not found');
     const rawName = (p.source_file_name || `${p.title || 'diet-plan'}.xlsx`).replace(/[^a-zA-Z0-9._-]/g, '_');
     const fileName = (rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`).replace(/(\.xlsx)+$/i, '.xlsx');
 
@@ -612,10 +623,10 @@ diet.get('/plans/:id/source.xlsx', admin, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-diet.get('/plans/:id/source-preview', admin, async (req, res, next) => {
+diet.get('/plans/:id/source-preview', async (req, res, next) => {
   try {
     const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
-    ensure(p, 404, 'Plan not found');
+    ensure(await canReadPlan(req.user, p), 404, 'Plan not found');
     const fileName = (p.source_file_name || `${p.title || 'diet-plan'}.xlsx`).replace(/(\.xlsx)+$/i, '.xlsx');
     let sheetName = p.title || 'Diet Plan';
     let rows = [];

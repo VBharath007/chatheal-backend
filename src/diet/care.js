@@ -425,7 +425,15 @@ care.get("/workspace", async (req, res, next) => {
     const plans = allPlans
       .filter((pl) => recPlanIds.has(pl.id) && pl.status === "published")
       .sort((a, b) => String(b.week).localeCompare(String(a.week)))
-      .map((pl) => ({ id: pl.id, title: pl.title, week: pl.week }));
+      .map((pl) => ({
+        id: pl.id,
+        title: pl.title,
+        week: pl.week,
+        program_week: pl.program_week ?? null,
+        category_name: pl.category_name || "",
+        source_file_name: pl.source_file_name || "",
+        items: Array.isArray(pl.items) ? pl.items : [],
+      }));
 
     res.json({
       profile: p,
