@@ -1268,6 +1268,83 @@ diet.put('/reports/review', admin, async (req, res, next) => {
       updated_at: now,
     });
 
+    // Sync verified nutrition & portions to CARE_CHARTS so "From your coach" shows them immediately
+    const [planDoc, existingChart, careProfile] = await Promise.all([
+      store.get(COLLECTIONS.DIET_PLANS, b.plan_id),
+      store.get(COLLECTIONS.CARE_CHARTS, `${b.user_id}_${b.date}`),
+      store.get(COLLECTIONS.CARE_PROFILES, b.user_id),
+    ]);
+    const planItems = planDoc ? parseJson(planDoc.items, []) : [];
+    const careRows = [];
+    for (const en of mergedEntries) {
+      if (en.status === 'skipped') continue;
+      const item = planItems.find(it => it.id === en.id);
+      const hasAnyMacro =
+        en.calories != null ||
+        en.protein != null ||
+        en.carbs != null ||
+        en.fat != null ||
+        en.fiber != null;
+      if (!hasAnyMacro && en.quantity == null && !en.image && !en.replacement_food) continue;
+      careRows.push({
+        id: en.id || randomUUID(),
+        food: (en.status === 'changed' && en.replacement_food) || item?.food || 'Meal',
+        portion: en.quantity != null ? `${en.quantity} ${en.unit || ''}`.trim() : item?.planned || '',
+        servings: 1,
+        image: en.image || null,
+        calories: en.calories ?? null,
+        protein: en.protein ?? null,
+        fat: en.fat ?? null,
+        carbs: en.carbs ?? null,
+        fiber: en.fiber ?? null,
+      });
+    }
+    for (const ex of mergedExtras) {
+      careRows.push({
+        id: randomUUID(),
+        food: ex.food,
+        portion: `${ex.quantity} ${ex.unit}`.trim(),
+        servings: 1,
+        image: ex.image || null,
+        calories: ex.calories ?? null,
+        protein: ex.protein ?? null,
+        fat: ex.fat ?? null,
+        carbs: ex.carbs ?? null,
+        fiber: ex.fiber ?? null,
+      });
+    }
+
+    const oldChartData = existingChart?.data
+      ? (typeof existingChart.data === 'string' ? JSON.parse(existingChart.data) : existingChart.data)
+      : {};
+    const profileData = careProfile?.data
+      ? (typeof careProfile.data === 'string' ? JSON.parse(careProfile.data) : careProfile.data)
+      : {};
+    const targets = oldChartData?.targets || profileData?.targets || {
+      calories_min: null,
+      calories: null,
+      protein: null,
+      fat: null,
+      carbs: null,
+      fiber: null,
+      water: null,
+    };
+
+    await store.set(COLLECTIONS.CARE_CHARTS, `${b.user_id}_${b.date}`, {
+      id: `${b.user_id}_${b.date}`,
+      user_id: b.user_id,
+      date: b.date,
+      version: Number(existingChart?.version || 0) + 1,
+      published: b.submit ? true : Boolean(existingChart?.published),
+      data: JSON.stringify({
+        rows: careRows.slice(0, 100),
+        targets,
+        note: oldChartData?.note || '',
+      }),
+      updated_by: req.user.id,
+      updated_at: now,
+    });
+
     res.json({ ok: true, id: reportId, submitted_at: submittedAt, reviewed_at: now });
   } catch (err) { next(err); }
 });
