@@ -12,6 +12,7 @@ import {
 import { computeRuleBasedPlan } from "../diet/plan-recommender.js";
 import { sanitizeAssessmentConditionals } from "../diet/assessment-conditionals.js";
 import { runGarbageCollection } from "./gc.service.js";
+import { getIndbFoodById, searchIndbFoods } from "../nutrition/nutritionEngine.js";
 
 function parseJson(raw) {
   if (!raw) return null;
@@ -780,15 +781,33 @@ export const service = {
 
   async foods(q) {
     const needle = String(q || "").trim().toLowerCase();
-    const allFoods = await store.list(COLLECTIONS.FOODS);
-    const local = allFoods
-      .filter((f) => !needle || String(f.name || "").toLowerCase().includes(needle))
-      .slice(0, 30);
+    const [allFoods, indbRes] = await Promise.all([
+      store.list(COLLECTIONS.FOODS),
+      searchIndbFoods({ q: needle, limit: 30 }),
+    ]);
+    const seen = new Set();
+    const local = [];
+    for (const f of indbRes.items) {
+      const id = String(f.foodId || f.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      local.push(f);
+    }
+    for (const f of allFoods) {
+      const id = String(f.foodId || f.id);
+      if (seen.has(id)) continue;
+      const nm = String(f.foodName || f.name || "").toLowerCase();
+      if (!needle || nm.includes(needle)) {
+        seen.add(id);
+        local.push(f);
+      }
+      if (local.length >= 40) break;
+    }
 
     if (!config.usdaKey || q.length < 2) {
       return {
         items: local,
-        source: "Local illustrative foods; verify before client use",
+        source: "Indian Nutrient Databank (INDB) + portal foods; values per 100 g",
       };
     }
 
@@ -835,27 +854,32 @@ export const service = {
       store.list(COLLECTIONS.FOODS),
     ]);
     const foodMap = new Map(allFoods.map((f) => [f.id, f]));
-    return allLogs
-      .filter((l) => l.date === day)
-      .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))
-      .map((l) => {
-        const f = foodMap.get(l.food_id);
-        if (!f) return null;
-        const factor = Number(l.grams || 0) / 100;
-        return {
-          ...l,
-          name: f.name,
-          calories: Number(f.calories || 0) * factor,
-          protein: Number(f.protein || 0) * factor,
-          carbs: Number(f.carbs || 0) * factor,
-          fat: Number(f.fat || 0) * factor,
-        };
-      })
-      .filter(Boolean);
+    const rows = [];
+    for (const l of allLogs
+      .filter((x) => x.date === day)
+      .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))) {
+      const f = foodMap.get(l.food_id) || (await getIndbFoodById(l.food_id));
+      if (!f) continue;
+      const factor = Number(l.grams || 0) / 100;
+      rows.push({
+        ...l,
+        name: f.foodName || f.name,
+        foodCode: f.foodCode || null,
+        calories: f.calories != null ? Number(f.calories) * factor : null,
+        protein: f.protein != null ? Number(f.protein) * factor : null,
+        carbs: f.carbs != null ? Number(f.carbs) * factor : null,
+        fat: f.fat != null ? Number(f.fat) * factor : null,
+        fiber: f.fiber != null ? Number(f.fiber) * factor : null,
+      });
+    }
+    return rows;
   },
 
   async addLog(user, d) {
-    ensure(await store.get(COLLECTIONS.FOODS, d.food_id), 404, "Food not found");
+    const found =
+      (await store.get(COLLECTIONS.FOODS, d.food_id)) ||
+      (await getIndbFoodById(d.food_id));
+    ensure(found, 404, "Food not found");
     const id = randomUUID();
     await store.set(COLLECTIONS.FOOD_LOGS, id, {
       id,
@@ -881,7 +905,7 @@ export const service = {
     const byDate = new Map();
     for (const l of allLogs) {
       if (l.date < start || l.date > end) continue;
-      const f = foodMap.get(l.food_id);
+      const f = foodMap.get(l.food_id) || (await getIndbFoodById(l.food_id));
       if (!f) continue;
       const kcal = (Number(f.calories || 0) * Number(l.grams || 0)) / 100;
       byDate.set(l.date, (byDate.get(l.date) || 0) + kcal);

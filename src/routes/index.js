@@ -3,6 +3,7 @@ import { rateLimit } from "express-rate-limit";
 import { controller as c } from "../controllers/portal.controller.js";
 import { auth, admin, optionalSession } from "../middleware/auth.js";
 import { diet } from "../diet/routes.js";
+import { nutritionRoutes } from "../nutrition/routes.js";
 import { publicAssessmentRoutes } from "./public-assessments.js";
 import { uploadRoutes } from "./uploads.js";
 export const routes = Router();
@@ -33,6 +34,7 @@ routes.get("/auth/session", async (req, res, next) => {
 });
 routes.use(auth);
 routes.use("/diet", diet);
+routes.use("/nutrition", nutritionRoutes);
 routes.get("/auth/me", c.me);
 routes.post("/auth/change-password", c.changePassword);
 routes.post("/auth/logout", c.logout);

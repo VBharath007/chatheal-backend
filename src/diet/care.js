@@ -10,6 +10,7 @@ import { getUploadDir } from "../routes/uploads.js";
 import { admin } from "../middleware/auth.js";
 import { ensure } from "../shared/errors.js";
 import { date } from "../shared/schemas.js";
+import { getIndbFoodById, resolveMealTextNutrition } from "../nutrition/nutritionEngine.js";
 
 export const care = Router();
 const today = () =>
@@ -170,39 +171,6 @@ export function weekNumber(joined, d) {
     : Math.floor((Date.parse(d) - Date.parse(joined)) / 604800000) + 1;
 }
 
-export function estimateMacros(food) {
-  const s = String(food || "").toLowerCase();
-  if (s.includes("pumpkin") || s.includes("pumkin")) return { calories: 45, protein: 1, fat: 0.2, carbs: 10, fiber: 2 };
-  if (s.includes("fenugreek") || s.includes("cumin 1tbs")) return { calories: 35, protein: 2, fat: 1, carbs: 5, fiber: 3 };
-  if (s.includes("seeds powder")) return { calories: 140, protein: 6, fat: 11, carbs: 5, fiber: 4 };
-  if (s.includes("curd") && s.includes("chia") && s.includes("apple")) return { calories: 210, protein: 7.6, fat: 9, carbs: 26.9, fiber: 7.2 };
-  if (s.includes("egg") && s.includes("chia")) return { calories: 540, protein: 26, fat: 18, carbs: 64, fiber: 13 };
-  if (s.includes("egg")) return { calories: 155, protein: 12.6, fat: 10.6, carbs: 1.1, fiber: 0 };
-  if (s.includes("payaru") && !s.includes("dosai")) return { calories: 65, protein: 4.5, fat: 0.4, carbs: 11.5, fiber: 3.8 };
-  if (s.includes("sweet potato")) return { calories: 43, protein: 0.8, fat: 0.1, carbs: 10, fiber: 1.5 };
-  if (s.includes("carror") || (s.includes("carrot") && s.includes("cucumber") && !s.includes("dosai"))) return { calories: 30, protein: 0.8, fat: 0.2, carbs: 6.5, fiber: 2 };
-  if (s.includes("chicken") && s.includes("millet")) return { calories: 610, protein: 36, fat: 14, carbs: 78, fiber: 12 };
-  if (s.includes("fish") && s.includes("millet")) return { calories: 580, protein: 34, fat: 12, carbs: 78, fiber: 12 };
-  if (s.includes("mutton") && s.includes("millet")) return { calories: 600, protein: 35, fat: 14, carbs: 78, fiber: 12 };
-  if ((s.includes("soya") || s.includes("soyachunks")) && s.includes("millet")) return { calories: 590, protein: 42, fat: 8, carbs: 82, fiber: 14 };
-  if (s.includes("chicken")) return { calories: 165, protein: 31, fat: 3.6, carbs: 0, fiber: 0 };
-  if (s.includes("fish")) return { calories: 130, protein: 22, fat: 4.5, carbs: 0, fiber: 0 };
-  if (s.includes("mutton")) return { calories: 210, protein: 25, fat: 12, carbs: 0, fiber: 0 };
-  if (s.includes("soya") || s.includes("soyachunks")) return { calories: 172, protein: 26, fat: 0.3, carbs: 16.5, fiber: 6.5 };
-  if (s.includes("guava")) return { calories: 102, protein: 3.8, fat: 1.4, carbs: 21.5, fiber: 8.1 };
-  if (s.includes("keerai")) return { calories: 95, protein: 4, fat: 4.5, carbs: 9, fiber: 4 };
-  if (s.includes("poriyal")) return { calories: 110, protein: 3, fat: 5.5, carbs: 12, fiber: 3.5 };
-  if (s.includes("millet") || (s.includes("sambar") && s.includes("rasam"))) return { calories: 240, protein: 6, fat: 3, carbs: 48, fiber: 5 };
-  if (s.includes("dosai") || s.includes("dosa")) return { calories: 145, protein: 6, fat: 2.5, carbs: 24, fiber: 4 };
-  if (s.includes("salad") || (s.includes("cucumber") && s.includes("tomato"))) return { calories: 45, protein: 1.5, fat: 0.3, carbs: 9.5, fiber: 3 };
-  if (s.includes("black channa")) return { calories: 210, protein: 11, fat: 3.5, carbs: 34, fiber: 9 };
-  if (s.includes("adai")) return { calories: 290, protein: 13, fat: 7.5, carbs: 42, fiber: 6 };
-  if (s.includes("cutlet")) return { calories: 250, protein: 12, fat: 9, carbs: 30, fiber: 5 };
-  if (s.includes("rajma")) return { calories: 240, protein: 12, fat: 2, carbs: 42, fiber: 9 };
-  if (s.includes("amla water") || s.includes("liters")) return { calories: 30, protein: 1, fat: 0, carbs: 6, fiber: 2 };
-  return { calories: 150, protein: 5, fat: 4, carbs: 22, fiber: 3 };
-}
-
 export async function planTargetsForDate(id, d) {
   const dayIdx = (new Date(d + "T00:00:00Z").getUTCDay() + 6) % 7;
   const [recipients, allPlans] = await Promise.all([
@@ -225,12 +193,18 @@ export async function planTargetsForDate(id, d) {
       (i) => i.day === undefined || Number(i.day) === dayIdx,
     );
     for (const i of items) {
-      const m = estimateMacros(`${i.food || ""} ${i.planned || ""}`);
-      for (const k of keys) sum[k] += m[k] || 0;
-      count++;
+      const m = await resolveMealTextNutrition(`${i.food || ""} ${i.planned || ""}`);
+      if (m) {
+        for (const k of keys) {
+          if (m[k] != null) sum[k] += m[k];
+        }
+        count++;
+      }
     }
   }
-  return count ? sum : null;
+  return count
+    ? Object.fromEntries(keys.map((k) => [k, Math.round(sum[k] * 100) / 100]))
+    : null;
 }
 
 export function totals(rows) {
@@ -289,51 +263,70 @@ async function submittedReportRows(id, d, includeDrafts = false) {
     for (const e of parseObj(r.entries, [])) {
       if (e.status === "skipped") continue;
       const item = items.find((i) => i.id === e.id);
-      const est =
-        e.status === "planned"
-          ? estimateMacros(`${item?.food || ""} ${item?.planned || ""}`)
-          : null;
+      const hasRecordedMacros = keys.some((k) => e[k] !== undefined);
+      const foodLabel =
+        (e.status === "changed" && e.replacement_food) ||
+        item?.food ||
+        "Meal";
+      const est = !hasRecordedMacros
+        ? await resolveMealTextNutrition(
+            e.status === "planned"
+              ? `${item?.food || ""} ${item?.planned || ""}`
+              : foodLabel,
+            e.quantity,
+            e.unit,
+          )
+        : null;
       rows.push({
         id: randomUUID(),
-        food:
-          (e.status === "changed" && e.replacement_food) ||
-          item?.food ||
-          "Meal",
+        food: foodLabel,
         portion:
           e.quantity != null ? `${e.quantity} ${e.unit}` : item?.planned || "",
         servings: 1,
         image: e.image || null,
         ...Object.fromEntries(
-          keys.map((k) => [k, e[k] != null ? e[k] : (est?.[k] ?? null)]),
+          keys.map((k) => [
+            k,
+            e[k] !== undefined ? e[k] : (est?.[k] ?? null),
+          ]),
         ),
       });
     }
     for (const e of parseObj(r.extras, [])) {
+      const hasRecordedMacros = keys.some((k) => e[k] !== undefined);
+      const est = !hasRecordedMacros
+        ? await resolveMealTextNutrition(e.food, e.quantity, e.unit)
+        : null;
       rows.push({
         id: randomUUID(),
         food: e.food,
         portion: `${e.quantity} ${e.unit}`,
         servings: 1,
         image: e.image || null,
-        ...Object.fromEntries(keys.map((k) => [k, e[k] ?? null])),
+        ...Object.fromEntries(
+          keys.map((k) => [
+            k,
+            e[k] !== undefined ? e[k] : (est?.[k] ?? null),
+          ]),
+        ),
       });
     }
   }
   if (includeDrafts) {
     for (const l of userLogs.filter((x) => x.date === d)) {
-      const f = foodMap.get(l.food_id);
+      const f = foodMap.get(l.food_id) || (await getIndbFoodById(l.food_id));
       if (!f) continue;
       const factor = Number(l.grams || 0) / 100;
       rows.push({
         id: l.id || randomUUID(),
-        food: `${f.name} (${l.meal || "Meal"})`,
+        food: `${f.foodName || f.name} (${l.meal || "Meal"})`,
         portion: `${l.grams} g`,
         servings: 1,
-        calories: Math.round(Number(f.calories || 0) * factor * 10) / 10,
-        protein: Math.round(Number(f.protein || 0) * factor * 10) / 10,
-        fat: Math.round(Number(f.fat || 0) * factor * 10) / 10,
-        carbs: Math.round(Number(f.carbs || 0) * factor * 10) / 10,
-        fiber: null,
+        calories: f.calories != null ? Math.round(Number(f.calories) * factor * 10) / 10 : null,
+        protein: f.protein != null ? Math.round(Number(f.protein) * factor * 10) / 10 : null,
+        fat: f.fat != null ? Math.round(Number(f.fat) * factor * 10) / 10 : null,
+        carbs: f.carbs != null ? Math.round(Number(f.carbs) * factor * 10) / 10 : null,
+        fiber: f.fiber != null ? Math.round(Number(f.fiber) * factor * 10) / 10 : null,
       });
     }
   }

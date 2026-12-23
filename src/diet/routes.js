@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { care, estimateMacros, planTargetsForDate, weekNumber } from './care.js';
+import { care, planTargetsForDate, weekNumber } from './care.js';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import ExcelJS from 'exceljs';
@@ -11,6 +11,7 @@ import { date } from '../shared/schemas.js';
 import { scanFoodWithNutriScan, lookupFoodWithNutriScan, isNutriScanAvailable } from './nutriscan.js';
 import { ensureBuiltInDietCategories, syncAllUnassignedDietMembers } from './categories.js';
 import { createNotification } from '../services/portal.service.js';
+import { getIndbFoodById, resolveMealTextNutrition } from '../nutrition/nutritionEngine.js';
 
 export const diet = Router();
 export const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
@@ -804,13 +805,64 @@ diet.put('/report', async (req, res, next) => {
     const old = await store.get(COLLECTIONS.DIET_REPORTS, reportId);
     ensure(!old?.submitted_at, 409, 'Report already submitted and locked');
     const now = new Date().toISOString();
+
+    const enrichedEntries = await Promise.all(
+      b.entries.map(async (en) => {
+        if (en.status === 'skipped') return en;
+        const hasAnyMacro =
+          en.calories != null ||
+          en.protein != null ||
+          en.carbs != null ||
+          en.fat != null ||
+          en.fiber != null;
+        if (hasAnyMacro) return en;
+        const planItem = expected.find((i) => i.id === en.id);
+        const targetFood =
+          en.status === 'changed' && (en.replacement_food || en.note)
+            ? en.replacement_food || en.note
+            : `${planItem?.food || ''} ${planItem?.planned || ''}`;
+        const calc = await resolveMealTextNutrition(targetFood, en.quantity, en.unit);
+        if (!calc) return en;
+        return {
+          ...en,
+          calories: calc.calories,
+          protein: calc.protein,
+          carbs: calc.carbs,
+          fat: calc.fat,
+          fiber: calc.fiber,
+        };
+      }),
+    );
+
+    const enrichedExtras = await Promise.all(
+      b.extras.map(async (ex) => {
+        const hasAnyMacro =
+          ex.calories != null ||
+          ex.protein != null ||
+          ex.carbs != null ||
+          ex.fat != null ||
+          ex.fiber != null;
+        if (hasAnyMacro) return ex;
+        const calc = await resolveMealTextNutrition(ex.food, ex.quantity, ex.unit);
+        if (!calc) return ex;
+        return {
+          ...ex,
+          calories: calc.calories,
+          protein: calc.protein,
+          carbs: calc.carbs,
+          fat: calc.fat,
+          fiber: calc.fiber,
+        };
+      }),
+    );
+
     await store.set(COLLECTIONS.DIET_REPORTS, reportId, {
       id: reportId,
       plan_id: p.id,
       user_id: req.user.id,
       date: b.date,
-      entries: b.entries,
-      extras: b.extras,
+      entries: enrichedEntries,
+      extras: enrichedExtras,
       submitted_at: b.submit ? now : null,
       updated_at: now,
     });
@@ -1041,11 +1093,37 @@ diet.post('/food-scan', async (req, res, next) => {
 
 diet.post('/food-lookup', async (req, res, next) => {
   try {
-    ensure(req.user.role === 'client', 403, 'Client access required');
-    const { query } = z.object({ query: z.string().trim().min(1).max(300) }).parse(req.body);
+    ensure(req.user.role === 'client' || req.user.role === 'admin', 403, 'Portal access required');
+    const { query, quantity, unit } = z.object({
+      query: z.string().trim().min(1).max(300),
+      quantity: z.number().positive().max(100000).optional(),
+      unit: z.string().max(30).optional(),
+    }).parse(req.body);
+
+    const indbMatch = await resolveMealTextNutrition(query, quantity ?? 100, unit || 'g');
+    if (indbMatch && indbMatch.matchedFoods?.length) {
+      res.set('Cache-Control', 'no-store');
+      return res.json({
+        success: true,
+        data: {
+          isFood: true,
+          foodName: indbMatch.matchedFoods.map((m) => m.name).join(', '),
+          portionGrams: indbMatch.weightGrams || 100,
+          calories: indbMatch.calories,
+          protein: indbMatch.protein,
+          carbs: indbMatch.carbs,
+          fat: indbMatch.fat,
+          fiber: indbMatch.fiber,
+          confidence: 0.96,
+          assumptions: [`Matched Indian Nutrient Databank (INDB): ${indbMatch.source}`],
+          disclaimer: 'Calculated directly from the Indian Nutrient Databank (INDB). Missing values remain null.',
+        },
+      });
+    }
+
     const result = await lookupFoodWithNutriScan(query);
     if (!result?.isFood) {
-      return res.status(404).json({ error: `No nutrition match found for "${query}". Try e.g. idli, sambar, masala dosa, chapati, butter chicken.` });
+      return res.status(404).json({ error: `No nutrition match found for "${query}". Try e.g. idli, sambar, masala dosa, chapati, ash gourd.` });
     }
     res.set('Cache-Control', 'no-store');
     res.json({
@@ -1234,7 +1312,64 @@ diet.get('/reports', admin, async (req, res, next) => {
     const d = date.parse(req.query.date || todayIST());
     let rs = await reports(d, req.query.category_id ? String(req.query.category_id) : '');
     if (req.query.user_id) rs = rs.filter(r => r.user_id === String(req.query.user_id));
-    res.json(rs);
+
+    const enriched = await Promise.all(
+      rs.map(async (r) => {
+        const enrichedEntries = await Promise.all(
+          (r.entries || []).map(async (en) => {
+            if (en.status === 'skipped') return en;
+            const hasAny =
+              en.calories != null ||
+              en.protein != null ||
+              en.carbs != null ||
+              en.fat != null ||
+              en.fiber != null;
+            if (hasAny) return en;
+            const item = (r.items || []).find((i) => i.id === en.id);
+            const targetFood =
+              en.status === 'changed' && (en.replacement_food || en.note)
+                ? en.replacement_food || en.note
+                : `${item?.food || ''} ${item?.planned || ''}`;
+            const calc = await resolveMealTextNutrition(targetFood, en.quantity, en.unit);
+            if (!calc) return en;
+            return {
+              ...en,
+              calories: calc.calories,
+              protein: calc.protein,
+              carbs: calc.carbs,
+              fat: calc.fat,
+              fiber: calc.fiber,
+              indb_source: calc.source,
+            };
+          }),
+        );
+        const enrichedExtras = await Promise.all(
+          (r.extras || []).map(async (ex) => {
+            const hasAny =
+              ex.calories != null ||
+              ex.protein != null ||
+              ex.carbs != null ||
+              ex.fat != null ||
+              ex.fiber != null;
+            if (hasAny) return ex;
+            const calc = await resolveMealTextNutrition(ex.food, ex.quantity, ex.unit);
+            if (!calc) return ex;
+            return {
+              ...ex,
+              calories: calc.calories,
+              protein: calc.protein,
+              carbs: calc.carbs,
+              fat: calc.fat,
+              fiber: calc.fiber,
+              indb_source: calc.source,
+            };
+          }),
+        );
+        return { ...r, entries: enrichedEntries, extras: enrichedExtras };
+      }),
+    );
+
+    res.json(enriched);
   } catch (err) { next(err); }
 });
 
@@ -1660,86 +1795,6 @@ diet.post('/reports/clear', admin, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
-const FOOD_MACROS = [
-  { k: /\begg\b|\beggs\b/i, perUnit: true, unitGrams: 50, cal: 155, pro: 13, carb: 1.1, fat: 11, fib: 0 },
-  { k: /chicken/i, cal: 165, pro: 31, carb: 0, fat: 3.6, fib: 0 },
-  { k: /fish|salmon|rohu|tuna/i, cal: 140, pro: 22, carb: 0, fat: 5, fib: 0 },
-  { k: /paneer/i, cal: 265, pro: 18, carb: 3.6, fat: 20, fib: 0 },
-  { k: /curd|yogurt/i, cal: 60, pro: 3.5, carb: 4.7, fat: 3.3, fib: 0 },
-  { k: /milk/i, cal: 62, pro: 3.2, carb: 4.8, fat: 3.3, fib: 0 },
-  { k: /chia/i, cal: 486, pro: 17, carb: 42, fat: 31, fib: 34 },
-  { k: /seed|flax|pumpkin seed|sunflower/i, cal: 520, pro: 20, carb: 22, fat: 42, fib: 14 },
-  { k: /almond|badam|walnut|nut/i, cal: 580, pro: 21, carb: 21, fat: 50, fib: 12 },
-  { k: /apple/i, cal: 52, pro: 0.3, carb: 14, fat: 0.2, fib: 2.4 },
-  { k: /guava/i, cal: 68, pro: 2.6, carb: 14, fat: 1, fib: 5.4 },
-  { k: /banana/i, cal: 89, pro: 1.1, carb: 23, fat: 0.3, fib: 2.6 },
-  { k: /sweet potato/i, cal: 86, pro: 1.6, carb: 20, fat: 0.1, fib: 3 },
-  { k: /payaru|moong|gram|lentil|dal|sundal|sprout|chickpea/i, cal: 115, pro: 8.5, carb: 20, fat: 0.6, fib: 7.5 },
-  { k: /idly|idli/i, cal: 146, pro: 4.5, carb: 30, fat: 0.5, fib: 1.2 },
-  { k: /dosai|dosa|pesarattu/i, perUnit: true, unitGrams: 80, cal: 165, pro: 6, carb: 28, fat: 3.2, fib: 2.8 },
-  { k: /chapati|roti|phulka/i, perUnit: true, unitGrams: 40, cal: 240, pro: 8, carb: 46, fat: 2.5, fib: 5 },
-  { k: /millet|rice|sambar|rasam|khichdi|poha|upma/i, cal: 125, pro: 3.2, carb: 26, fat: 1.2, fib: 2.5 },
-  { k: /oats/i, cal: 389, pro: 17, carb: 66, fat: 7, fib: 10.6 },
-  { k: /keerai|spinach|greens/i, cal: 35, pro: 3, carb: 4.5, fat: 0.8, fib: 3.2 },
-  { k: /poriyal|vegetable|veg|carrot|carror|cucumber|tomato|onion|salad|beans|cabbage/i, cal: 38, pro: 1.5, carb: 7.5, fat: 0.5, fib: 2.8 },
-  { k: /pumkin|pumpkin|ash gourd|juice|amla/i, cal: 20, pro: 0.6, carb: 4.2, fat: 0.1, fib: 0.8 },
-  { k: /cumin|fenugreek|sombu|fennel|malli/i, cal: 30, pro: 1, carb: 5, fat: 0.5, fib: 2 },
-];
-
-function estimateEntryMacros(foodText, qty, unit, dbFoods) {
-  const txt = String(foodText || '').toLowerCase();
-  if (!txt || /water/.test(txt) && !/juice|amla/.test(txt)) {
-    return { calories: 0, protein: 0, carbs: 0, fat: 0, fiber: 0 };
-  }
-  const matches = FOOD_MACROS.filter(m => m.k.test(txt));
-  if (matches.length > 0) {
-    let totalCal = 0, totalPro = 0, totalCarb = 0, totalFat = 0, totalFib = 0;
-    for (const m of matches) {
-      let grams = qty;
-      if (!grams) {
-        if (m.perUnit) {
-          const unitMatch = txt.match(/(\d+(?:\.\d+)?)\s*(?:whole|piece|pcs|dosai|dosa|egg|roti|chapati)?/i);
-          const count = unitMatch ? Number(unitMatch[1]) : 1;
-          grams = (count > 0 && count <= 10 ? count : 1) * (m.unitGrams || 50);
-        } else {
-          const gMatch = txt.match(/(\d+(?:\.\d+)?)\s*(?:gm|g|ml)\b/i);
-          const tbsMatch = txt.match(/(\d+(?:\.\d+)?)\s*(?:tbs|tbsp)\b/i);
-          if (gMatch) grams = Number(gMatch[1]);
-          else if (tbsMatch) grams = Number(tbsMatch[1]) * 14;
-          else grams = /poriyal|keerai|salad|rice|millet/i.test(txt) ? 120 : 80;
-        }
-      } else if (unit === 'piece' && m.perUnit) {
-        grams = qty * (m.unitGrams || 50);
-      }
-      const factor = (grams || 100) / 100;
-      totalCal += m.cal * factor;
-      totalPro += m.pro * factor;
-      totalCarb += m.carb * factor;
-      totalFat += m.fat * factor;
-      totalFib += m.fib * factor;
-    }
-    return {
-      calories: totalCal / (matches.length > 2 ? 1.4 : 1),
-      protein: totalPro / (matches.length > 2 ? 1.4 : 1),
-      carbs: totalCarb / (matches.length > 2 ? 1.4 : 1),
-      fat: totalFat / (matches.length > 2 ? 1.4 : 1),
-      fiber: totalFib / (matches.length > 2 ? 1.4 : 1),
-    };
-  }
-  const dbMatch = dbFoods.find(f => txt.includes(String(f.name || '').toLowerCase()));
-  if (dbMatch) {
-    const factor = (qty || 100) / 100;
-    return {
-      calories: (Number(dbMatch.calories) || 0) * factor,
-      protein: (Number(dbMatch.protein) || 0) * factor,
-      carbs: (Number(dbMatch.carbs) || 0) * factor,
-      fat: (Number(dbMatch.fat) || 0) * factor,
-      fiber: 2.0 * factor,
-    };
-  }
-  return { calories: 80, protein: 3, carbs: 14, fat: 1.5, fiber: 2 };
-}
-
 diet.get('/analytics', async (req, res, next) => {
   try {
     const targetId = req.user.role === 'admin' ? String(req.query.user_id || req.user.id) : req.user.id;
@@ -1758,15 +1813,22 @@ diet.get('/analytics', async (req, res, next) => {
       .filter(r => r.date >= dayDates[0] && r.date <= d)
       .map(r => ({ ...r, plan_items: planMap.get(r.plan_id)?.items || [] }));
 
-    const logRows = userLogs
-      .filter(l => l.date >= dayDates[0] && l.date <= d)
-      .map(l => {
-        const f = foodMap.get(l.food_id);
-        return f ? { date: l.date, grams: l.grams, calories: f.calories, protein: f.protein, carbs: f.carbs, fat: f.fat } : null;
-      })
-      .filter(Boolean);
+    const logRows = [];
+    for (const l of userLogs.filter(x => x.date >= dayDates[0] && x.date <= d)) {
+      const f = foodMap.get(l.food_id) || (await getIndbFoodById(l.food_id));
+      if (!f) continue;
+      logRows.push({
+        date: l.date,
+        grams: l.grams,
+        calories: f.calories,
+        protein: f.protein,
+        carbs: f.carbs,
+        fat: f.fat,
+        fiber: f.fiber,
+      });
+    }
 
-    const daysData = dayDates.map(dayDate => {
+    const daysData = await Promise.all(dayDates.map(async (dayDate) => {
       let calories = 0, protein = 0, carbs = 0, fat = 0, fiber = 0, hasReport = false, submitted = false;
       for (const r of dietRows.filter(x => x.date === dayDate)) {
         hasReport = true;
@@ -1785,13 +1847,17 @@ diet.get('/analytics', async (req, res, next) => {
             fiber += Number(e.fiber) || 0;
           } else {
             const pItem = planItems.find(pi => pi.id === e.id);
-            const foodText = e.status === 'changed' && (e.replacement_food || e.note) ? (e.replacement_food || e.note) : `${pItem?.food || ''} ${pItem?.planned || ''}`;
-            const est = e.status === 'planned' ? estimateMacros(foodText) : estimateEntryMacros(foodText, e.quantity, e.unit, dbFoods);
-            calories += est.calories;
-            protein += est.protein;
-            carbs += est.carbs;
-            fat += est.fat;
-            fiber += est.fiber;
+            const foodText = e.status === 'changed' && (e.replacement_food || e.note)
+              ? (e.replacement_food || e.note)
+              : `${pItem?.food || ''} ${pItem?.planned || ''}`;
+            const est = await resolveMealTextNutrition(foodText, e.quantity, e.unit);
+            if (est) {
+              calories += est.calories || 0;
+              protein += est.protein || 0;
+              carbs += est.carbs || 0;
+              fat += est.fat || 0;
+              fiber += est.fiber || 0;
+            }
           }
         }
         for (const ex of extras) {
@@ -1803,12 +1869,14 @@ diet.get('/analytics', async (req, res, next) => {
             fat += Number(ex.fat) || 0;
             fiber += Number(ex.fiber) || 0;
           } else {
-            const est = estimateEntryMacros(ex.food, ex.quantity, ex.unit, dbFoods);
-            calories += est.calories;
-            protein += est.protein;
-            carbs += est.carbs;
-            fat += est.fat;
-            fiber += est.fiber;
+            const est = await resolveMealTextNutrition(ex.food, ex.quantity, ex.unit);
+            if (est) {
+              calories += est.calories || 0;
+              protein += est.protein || 0;
+              carbs += est.carbs || 0;
+              fat += est.fat || 0;
+              fiber += est.fiber || 0;
+            }
           }
         }
       }
@@ -1818,6 +1886,7 @@ diet.get('/analytics', async (req, res, next) => {
         protein += (Number(l.protein) || 0) * factor;
         carbs += (Number(l.carbs) || 0) * factor;
         fat += (Number(l.fat) || 0) * factor;
+        fiber += (Number(l.fiber) || 0) * factor;
       }
       return {
         date: dayDate,
@@ -1829,7 +1898,7 @@ diet.get('/analytics', async (req, res, next) => {
         hasReport,
         submitted,
       };
-    });
+    }));
 
     const totals = daysData.reduce((acc, cur) => ({
       calories: acc.calories + cur.calories,

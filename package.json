@@ -6,6 +6,7 @@
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "seed": "node --env-file-if-exists=.env src/database/seed.js",
+    "import:indb": "node --env-file-if-exists=.env src/scripts/import-indb.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {

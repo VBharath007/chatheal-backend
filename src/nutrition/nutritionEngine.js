@@ -1,0 +1,609 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { COLLECTIONS, store } from "../repositories/portal.repository.js";
+import {
+  INDB_CATEGORY_BY_PREFIX,
+  INDB_NUTRIENT_KEYS,
+  INDB_NUTRIENT_UNITS,
+  convertIngredientToGrams,
+} from "./indbParser.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.resolve(__dirname, "..", "data");
+
+const INDB_SYNONYMS = [
+  [/white\s*pump?kin(?:\s*juice)?/i, "Ash gourd"],
+  [/ash\s*gourd/i, "Ash gourd"],
+  [/pacha\s*payaru/i, "Green gram, whole"],
+  [/\bpayaru\b/i, "Green gram"],
+  [/black\s*channa/i, "Bengal gram, whole"],
+  [/white\s*channa/i, "Kabuli chana"],
+  [/\bdosai\b|\bdosa\b/i, "Dosa"],
+  [/\bidly\b|\bidli\b/i, "Idli"],
+  [/\bkeerai\b/i, "Amaranth"],
+  [/\bcurd\b|\byogurt\b/i, "Curd"],
+  [/\bsombu\b/i, "Fennel"],
+  [/\bmalli\b/i, "Coriander"],
+  [/\bvendhayam\b/i, "Fenugreek"],
+  [/\bjeera\b|\bcumin\b/i, "Cumin seeds"],
+  [/\bcarror\b|\bcarrot\b/i, "Carrot"],
+  [/soyachunks|soya\s*chuks|soya\s*chunks/i, "Soya bean"],
+  [/\bbadam\b|\balmond\b/i, "Almond"],
+  [/\bamla\b/i, "Amla"],
+  [/\bchia\b/i, "Chia seeds"],
+  [/\bporiyal\b/i, "Beans"],
+  [/\bmillet\b/i, "Foxtail millet"],
+  [/\begg\b|\beggs\b/i, "Egg, poultry, whole, raw"],
+  [/\bchicken\b/i, "Chicken, poultry, breast"],
+  [/\bfish\b/i, "Pomfret"],
+  [/\bmutton\b|\bliver\b/i, "Goat, liver"],
+  [/\bpaneer\b/i, "Paneer"],
+  [/\bguava\b/i, "Guava"],
+  [/\bapple\b/i, "Apple"],
+  [/\bsweet\s*potato\b/i, "Sweet potato"],
+  [/\bcucumber\b/i, "Cucumber"],
+  [/\btomato\b/i, "Tomato"],
+  [/\bonion\b/i, "Onion"],
+  [/\brice\b/i, "Rice, raw, milled"],
+  [/\boil\b/i, "Groundnut oil"],
+  [/\bmilk\b/i, "Milk, whole, Cow"],
+  [/\bsugar\b/i, "Sugar, white"],
+];
+
+let cache = null;
+
+function readBundle(filename) {
+  const fullPath = path.join(DATA_DIR, filename);
+  if (!existsSync(fullPath)) return [];
+  try {
+    return JSON.parse(readFileSync(fullPath, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+async function ensureDatasetLoaded() {
+  if (cache) return cache;
+
+  // Load fast validated INDB bundles first, then overlay any live Firestore custom/updated items
+  const bundleFoods = readBundle("indb-foods.json");
+  const bundleRecipes = readBundle("indb-recipes.json");
+  const bundleUnits = readBundle("indb-units.json");
+  const bundleFactors = readBundle("indb-nutrient-factors.json");
+
+  let foods = bundleFoods;
+  let recipes = bundleRecipes;
+  let units = bundleUnits;
+  let factors = bundleFactors;
+
+  if (store.isLiveFirestore) {
+    try {
+      const [fsFoods, fsRecipes, fsUnits, fsFactors] = await Promise.all([
+        foods.length ? Promise.resolve([]) : store.list(COLLECTIONS.FOODS),
+        recipes.length ? Promise.resolve([]) : store.list(COLLECTIONS.RECIPES),
+        units.length ? Promise.resolve([]) : store.list(COLLECTIONS.UNITS),
+        factors.length ? Promise.resolve([]) : store.list(COLLECTIONS.NUTRIENT_FACTORS),
+      ]);
+      if (!foods.length && fsFoods.length) foods = fsFoods;
+      if (!recipes.length && fsRecipes.length) recipes = fsRecipes;
+      if (!units.length && fsUnits.length) units = fsUnits;
+      if (!factors.length && fsFactors.length) factors = fsFactors;
+    } catch {
+      // Fall back safely to local INDB bundles
+    }
+  }
+
+  cache = {
+    foods,
+    recipes,
+    units,
+    factors,
+    foodById: new Map(foods.map((f) => [String(f.foodId || f.id), f])),
+    foodByCode: new Map(foods.map((f) => [String(f.foodCode || "").toUpperCase(), f])),
+    recipeById: new Map(recipes.map((r) => [String(r.recipeId || r.id), r])),
+    recipeByCode: new Map(recipes.map((r) => [String(r.recipeCode || "").toUpperCase(), r])),
+    factorByCode: new Map(factors.map((f) => [String(f.retentionCode), f])),
+  };
+  return cache;
+}
+
+export function resetNutritionEngineCache() {
+  cache = null;
+}
+
+function normalizeSearchQuery(raw) {
+  const q = String(raw || "").trim();
+  if (!q) return "";
+  for (const [pattern, replacement] of INDB_SYNONYMS) {
+    if (pattern.test(q)) {
+      return replacement;
+    }
+  }
+  return q;
+}
+
+export async function listFoodCategories() {
+  const { foods } = await ensureDatasetLoaded();
+  const cats = new Set();
+  for (const f of foods) {
+    if (f.category) cats.add(f.category);
+  }
+  if (!cats.size) {
+    Object.values(INDB_CATEGORY_BY_PREFIX).forEach((c) => cats.add(c));
+  }
+  return [...cats].sort((a, b) => a.localeCompare(b));
+}
+
+export async function searchIndbFoods({ q = "", category = "", limit = 25, cursor = null } = {}) {
+  const { foods } = await ensureDatasetLoaded();
+  const pageSize = Math.min(100, Math.max(1, Number(limit) || 25));
+  const rawQ = String(q || "").trim().toLowerCase();
+  const expandedQ = normalizeSearchQuery(rawQ).toLowerCase();
+
+  let list = foods;
+  if (category && category !== "All") {
+    const catLower = category.toLowerCase();
+    list = list.filter((f) => String(f.category || "").toLowerCase() === catLower);
+  }
+
+  if (rawQ) {
+    const tokens = rawQ.split(/\s+/).filter(Boolean);
+    const expTokens = expandedQ.split(/\s+/).filter(Boolean);
+
+    const scored = [];
+    for (const f of list) {
+      const code = String(f.foodCode || "").toLowerCase();
+      const orgCode = String(f.originalFoodCode || "").toLowerCase();
+      const name = String(f.foodName || f.name || "").toLowerCase();
+      const sci = String(f.scientificName || "").toLowerCase();
+      const hay = `${code} ${orgCode} ${name} ${sci}`;
+
+      let score = 0;
+      if (code === rawQ || orgCode === rawQ) score = 100;
+      else if (name === rawQ || name === expandedQ) score = 95;
+      else if (name.startsWith(rawQ) || name.startsWith(expandedQ)) score = 80;
+      else if (tokens.every((t) => hay.includes(t))) score = 60;
+      else if (expTokens.length && expTokens.every((t) => hay.includes(t))) score = 50;
+
+      if (score > 0) scored.push({ f, score });
+    }
+    scored.sort((a, b) => b.score - a.score || String(a.f.foodName).localeCompare(String(b.f.foodName)));
+    list = scored.map((x) => x.f);
+  }
+
+  let startIndex = 0;
+  if (cursor) {
+    const idx = list.findIndex((f) => (f.foodId || f.id) === cursor);
+    if (idx >= 0) startIndex = idx + 1;
+  }
+
+  const slice = list.slice(startIndex, startIndex + pageSize);
+  const hasMore = startIndex + pageSize < list.length;
+  const nextCursor = hasMore && slice.length ? slice[slice.length - 1].foodId : null;
+
+  return {
+    items: slice,
+    total: list.length,
+    nextCursor,
+    hasMore,
+  };
+}
+
+export async function getIndbFoodById(idOrCode) {
+  const key = String(idOrCode || "").trim();
+  if (!key) return null;
+  const { foodById, foodByCode } = await ensureDatasetLoaded();
+  return (
+    foodById.get(key) ||
+    foodById.get(`indb_${key}`) ||
+    foodByCode.get(key.toUpperCase()) ||
+    null
+  );
+}
+
+export async function searchIndbRecipes({ q = "", limit = 25, cursor = null } = {}) {
+  const { recipes } = await ensureDatasetLoaded();
+  const pageSize = Math.min(100, Math.max(1, Number(limit) || 25));
+  const rawQ = String(q || "").trim().toLowerCase();
+
+  let list = recipes;
+  if (rawQ) {
+    const tokens = rawQ.split(/\s+/).filter(Boolean);
+    const scored = [];
+    for (const r of list) {
+      const code = String(r.recipeCode || "").toLowerCase();
+      const name = String(r.recipeName || "").toLowerCase();
+      const orig = String(r.originalName || "").toLowerCase();
+      const hay = `${code} ${name} ${orig}`;
+      let score = 0;
+      if (code === rawQ) score = 100;
+      else if (name === rawQ || orig === rawQ) score = 95;
+      else if (name.startsWith(rawQ) || orig.startsWith(rawQ)) score = 80;
+      else if (tokens.every((t) => hay.includes(t))) score = 60;
+      if (score > 0) scored.push({ r, score });
+    }
+    scored.sort((a, b) => b.score - a.score || String(a.r.recipeName).localeCompare(String(b.r.recipeName)));
+    list = scored.map((x) => x.r);
+  }
+
+  let startIndex = 0;
+  if (cursor) {
+    const idx = list.findIndex((r) => (r.recipeId || r.id) === cursor);
+    if (idx >= 0) startIndex = idx + 1;
+  }
+
+  const slice = list.slice(startIndex, startIndex + pageSize);
+  const hasMore = startIndex + pageSize < list.length;
+  const nextCursor = hasMore && slice.length ? slice[slice.length - 1].recipeId : null;
+
+  return {
+    items: slice,
+    total: list.length,
+    nextCursor,
+    hasMore,
+  };
+}
+
+export async function getIndbRecipeById(idOrCode) {
+  const key = String(idOrCode || "").trim();
+  if (!key) return null;
+  const { recipeById, recipeByCode } = await ensureDatasetLoaded();
+  return (
+    recipeById.get(key) ||
+    recipeById.get(`indb_${key}`) ||
+    recipeByCode.get(key.toUpperCase()) ||
+    null
+  );
+}
+
+export async function getIndbUnits() {
+  const { units } = await ensureDatasetLoaded();
+  return units;
+}
+
+export async function getIndbRetentionFactors() {
+  const { factors } = await ensureDatasetLoaded();
+  return factors;
+}
+
+export async function calculateSingleFood({
+  foodIdOrCode,
+  amount,
+  unit = "g",
+  applyRetention = false,
+  retentionCode = null,
+}) {
+  const { units, factorByCode } = await ensureDatasetLoaded();
+  const food = await getIndbFoodById(foodIdOrCode);
+  if (!food) {
+    throw new Error(`Food record not found: ${foodIdOrCode}`);
+  }
+  const qty = Number(amount);
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error("Quantity must be a positive number.");
+  }
+
+  const conv = convertIngredientToGrams(
+    qty,
+    unit,
+    food.foodCode,
+    food.foodName,
+    units,
+  );
+  if (!conv || !Number.isFinite(conv.grams) || conv.grams <= 0) {
+    throw new Error(
+      `Unit conversion unavailable for ${qty} ${unit} of "${food.foodName}". Enter weight in grams.`,
+    );
+  }
+
+  const rfCode = retentionCode || food.retentionFactorCode || null;
+  const factorDoc = applyRetention && rfCode ? factorByCode.get(String(rfCode)) : null;
+
+  const nutrients = {};
+  const unknownNutrients = [];
+  for (const key of INDB_NUTRIENT_KEYS) {
+    const base = food.nutrients?.[key];
+    if (base === null || base === undefined || !Number.isFinite(base)) {
+      nutrients[key] = null;
+      unknownNutrients.push(key);
+      continue;
+    }
+    let val = (base * conv.grams) / 100;
+    if (factorDoc?.retentionFactors?.[key] !== undefined) {
+      val = val * factorDoc.retentionFactors[key];
+    }
+    nutrients[key] = val;
+  }
+
+  return {
+    foodId: food.foodId,
+    foodCode: food.foodCode,
+    foodName: food.foodName,
+    weightGrams: conv.grams,
+    conversionSource: conv.source,
+    nutrients,
+    units: INDB_NUTRIENT_UNITS,
+    unknownNutrients,
+    retentionApplied: Boolean(factorDoc),
+    retentionCode: factorDoc?.retentionCode || null,
+    source: food.source,
+  };
+}
+
+export async function calculateCustomRecipe({
+  recipeName = "Custom Recipe",
+  ingredients = [],
+  numberOfServings = 1,
+  cookedWeightGrams = null,
+  applyRetention = false,
+}) {
+  const { units, factorByCode } = await ensureDatasetLoaded();
+  const servings = Number(numberOfServings) > 0 ? Number(numberOfServings) : 1;
+
+  const resolved = [];
+  let totalRawWeightGrams = 0;
+  const warnings = [];
+
+  for (const ing of ingredients) {
+    const food = await getIndbFoodById(ing.foodId || ing.foodCode || ing.foodName);
+    if (!food) {
+      warnings.push(`Missing food record for "${ing.foodName || ing.foodCode || ing.foodId}"`);
+      resolved.push({ ing, food: null, weightGrams: null, source: "Missing food" });
+      continue;
+    }
+    const conv = convertIngredientToGrams(
+      Number(ing.amount),
+      ing.unit || "g",
+      food.foodCode,
+      food.foodName,
+      units,
+    );
+    if (!conv || !Number.isFinite(conv.grams) || conv.grams <= 0) {
+      warnings.push(`Cannot convert ${ing.amount} ${ing.unit} of "${food.foodName}" to grams`);
+      resolved.push({ ing, food, weightGrams: null, source: "Invalid unit conversion" });
+      continue;
+    }
+    totalRawWeightGrams += conv.grams;
+    resolved.push({ ing, food, weightGrams: conv.grams, source: conv.source });
+  }
+
+  const totalRawNutrition = {};
+  const totalCookedNutrition = {};
+  const unknownNutrients = [];
+  const partialNutrients = [];
+
+  for (const key of INDB_NUTRIENT_KEYS) {
+    let rawSum = 0;
+    let cookedSum = 0;
+    let knownCount = 0;
+    let missingCount = 0;
+
+    for (const r of resolved) {
+      if (!r.food || r.weightGrams == null) {
+        missingCount += 1;
+        continue;
+      }
+      const per100 = r.food.nutrients?.[key];
+      if (per100 === null || per100 === undefined || !Number.isFinite(per100)) {
+        missingCount += 1;
+        continue;
+      }
+      const rawAmount = (per100 * r.weightGrams) / 100;
+      rawSum += rawAmount;
+
+      let cookedAmount = rawAmount;
+      if (applyRetention) {
+        const rfCode = r.ing.retentionFactorCode || r.food.retentionFactorCode;
+        const factorDoc = rfCode ? factorByCode.get(String(rfCode)) : null;
+        if (factorDoc?.retentionFactors?.[key] !== undefined) {
+          cookedAmount = rawAmount * factorDoc.retentionFactors[key];
+        }
+      }
+      cookedSum += cookedAmount;
+      knownCount += 1;
+    }
+
+    if (knownCount === 0) {
+      totalRawNutrition[key] = null;
+      totalCookedNutrition[key] = null;
+      unknownNutrients.push(key);
+    } else {
+      totalRawNutrition[key] = rawSum;
+      totalCookedNutrition[key] = cookedSum;
+      if (missingCount > 0) partialNutrients.push(key);
+    }
+  }
+
+  const finalCookedWeight =
+    cookedWeightGrams && Number(cookedWeightGrams) > 0
+      ? Number(cookedWeightGrams)
+      : totalRawWeightGrams;
+
+  const divide = (map, divisor) => {
+    if (!divisor || divisor <= 0) return null;
+    const out = {};
+    for (const k of INDB_NUTRIENT_KEYS) {
+      out[k] = map[k] === null ? null : map[k] / divisor;
+    }
+    return out;
+  };
+
+  return {
+    recipeName,
+    numberOfServings: servings,
+    totalRawWeightGrams,
+    finalCookedWeightGrams: finalCookedWeight,
+    totalRawNutrition,
+    totalCookedNutrition,
+    nutritionPer100gRaw: divide(totalRawNutrition, totalRawWeightGrams / 100),
+    nutritionPer100gCooked: divide(totalCookedNutrition, finalCookedWeight / 100),
+    nutritionPerServingRaw: divide(totalRawNutrition, servings),
+    nutritionPerServingCooked: divide(totalCookedNutrition, servings),
+    units: INDB_NUTRIENT_UNITS,
+    unknownNutrients,
+    partialNutrients,
+    retentionApplied: Boolean(applyRetention),
+    warnings,
+  };
+}
+
+function extractInlineGrams(segmentText) {
+  const s = String(segmentText || "");
+  const gMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:gm|g|grams?)\b/i);
+  if (gMatch) return { amount: Number(gMatch[1]), unit: "g" };
+  const mlMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:ml|millilitres?|milliliters?)\b/i);
+  if (mlMatch) return { amount: Number(mlMatch[1]), unit: "ml" };
+  const lMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:liters?|litres?|l)\b/i);
+  if (lMatch) return { amount: Number(lMatch[1]), unit: "liter" };
+  const tbspMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:tbsps?|tbs|tablespoons?)\b/i);
+  if (tbspMatch) return { amount: Number(tbspMatch[1]), unit: "tbsp" };
+  const tspMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:tsps?|teaspoons?)\b/i);
+  if (tspMatch) return { amount: Number(tspMatch[1]), unit: "tsp" };
+  const cupMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:cups?)\b/i);
+  if (cupMatch) return { amount: Number(cupMatch[1]), unit: "cup" };
+  const countPrefix = s.match(/^(\d+(?:\.\d+)?)\s+(?:whole\s+)?(egg|eggs|idli|idly|dosa|dosai|chapati|roti|banana|apple|guava)\b/i);
+  if (countPrefix) return { amount: Number(countPrefix[1]), unit: "piece" };
+  return null;
+}
+
+async function matchSingleFoodOrRecipe(segmentText) {
+  const clean = String(segmentText || "").trim();
+  if (!clean) return null;
+
+  // 1. Check INDB recipes first if it looks like a prepared dish
+  const recipeRes = await searchIndbRecipes({ q: clean, limit: 3 });
+  if (recipeRes.items.length > 0) {
+    const r = recipeRes.items[0];
+    if (r.nutritionPer100g) {
+      return {
+        kind: "recipe",
+        code: r.recipeCode,
+        name: r.recipeName,
+        nutrientsPer100g: r.nutritionPer100g,
+        retentionFactorCode: null,
+        source: `INDB Recipe (${r.recipeCode})`,
+      };
+    }
+  }
+
+  // 2. Check INDB foods (including culinary synonym expansion e.g. White Pumkin Juice -> Ash gourd)
+  const foodRes = await searchIndbFoods({ q: clean, limit: 3 });
+  if (foodRes.items.length > 0) {
+    const f = foodRes.items[0];
+    return {
+      kind: "food",
+      code: f.foodCode,
+      name: f.foodName,
+      nutrientsPer100g: f.nutrients,
+      retentionFactorCode: f.retentionFactorCode || null,
+      source: `INDB Food (${f.foodCode})`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Resolve nutrition for meal plan items / user logged meals (such as "White Pumkin Juice", 500, "g").
+ * Preserves unknown/missing nutrient values as null rather than fabricating zeros.
+ */
+export async function resolveMealTextNutrition(foodText, quantity = null, unit = "g") {
+  const raw = String(foodText || "").trim();
+  if (!raw) return null;
+
+  // Plain drinking water without juice/herbs has 0 kcal
+  if (/^\s*(?:\d+(?:\.\d+)?\s*(?:liters?|litres?|ml|l)\s*)?(?:plain\s+)?water\s*$/i.test(raw)) {
+    return {
+      calories: 0,
+      protein: 0,
+      carbs: 0,
+      fat: 0,
+      fiber: 0,
+      matchedFoods: [{ code: "K505", name: "Water", weightGrams: Number(quantity) || 250, source: "INDB" }],
+      source: "INDB Water",
+    };
+  }
+
+  const { units } = await ensureDatasetLoaded();
+  const explicitQty = quantity != null && Number.isFinite(Number(quantity)) && Number(quantity) > 0 ? Number(quantity) : null;
+
+  // Try matching the full text directly first when explicit quantity is provided (e.g. "White Pumkin Juice", 500, "g")
+  const directMatch = await matchSingleFoodOrRecipe(raw);
+  if (directMatch && explicitQty !== null) {
+    let weightGrams = null;
+    if (unit === "serving") {
+      weightGrams = explicitQty * 150;
+    } else {
+      const conv = convertIngredientToGrams(
+        explicitQty,
+        unit || "g",
+        directMatch.code,
+        directMatch.name,
+        units,
+      );
+      weightGrams = conv?.grams ?? null;
+    }
+    if (weightGrams && weightGrams > 0) {
+      const n = directMatch.nutrientsPer100g;
+      const scale = (v) =>
+        v === null || v === undefined || !Number.isFinite(v)
+          ? null
+          : Math.round(((v * weightGrams) / 100) * 100) / 100;
+      return {
+        calories: scale(n.energy_kcal),
+        protein: scale(n.protein_g),
+        carbs: scale(n.carb_g),
+        fat: scale(n.fat_g),
+        fiber: scale(n.fibre_g),
+        weightGrams,
+        matchedFoods: [{ code: directMatch.code, name: directMatch.name, weightGrams, source: directMatch.source }],
+        source: directMatch.source,
+      };
+    }
+  }
+
+  // Otherwise split multi-ingredient meal descriptions (e.g. "2 whole egg boiled + curd 150 g, ...")
+  const parts = raw
+    .split(/\s*[+,]+\s*|\s+\band\b\s+/i)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  if (!parts.length) return null;
+
+  let cal = 0, pro = 0, carb = 0, fat = 0, fib = 0;
+  let hasCal = false, hasPro = false, hasCarb = false, hasFat = false, hasFib = false;
+  const matchedFoods = [];
+
+  for (const part of parts) {
+    const match = await matchSingleFoodOrRecipe(part);
+    if (!match) continue;
+    const inline = extractInlineGrams(part);
+    const qtyToUse = inline?.amount ?? (parts.length === 1 && explicitQty ? explicitQty : 100);
+    const unitToUse = inline?.unit ?? (parts.length === 1 && explicitQty ? unit : "g");
+
+    const conv = convertIngredientToGrams(qtyToUse, unitToUse, match.code, match.name, units);
+    const weightGrams = conv?.grams ?? (unitToUse === "g" ? qtyToUse : null);
+    if (!weightGrams || weightGrams <= 0) continue;
+
+    const n = match.nutrientsPer100g;
+    if (n.energy_kcal != null) { cal += (n.energy_kcal * weightGrams) / 100; hasCal = true; }
+    if (n.protein_g != null) { pro += (n.protein_g * weightGrams) / 100; hasPro = true; }
+    if (n.carb_g != null) { carb += (n.carb_g * weightGrams) / 100; hasCarb = true; }
+    if (n.fat_g != null) { fat += (n.fat_g * weightGrams) / 100; hasFat = true; }
+    if (n.fibre_g != null) { fib += (n.fibre_g * weightGrams) / 100; hasFib = true; }
+    matchedFoods.push({ code: match.code, name: match.name, weightGrams, source: match.source });
+  }
+
+  if (!matchedFoods.length) return null;
+
+  return {
+    calories: hasCal ? Math.round(cal * 100) / 100 : null,
+    protein: hasPro ? Math.round(pro * 100) / 100 : null,
+    carbs: hasCarb ? Math.round(carb * 100) / 100 : null,
+    fat: hasFat ? Math.round(fat * 100) / 100 : null,
+    fiber: hasFib ? Math.round(fib * 100) / 100 : null,
+    matchedFoods,
+    source: matchedFoods.map((m) => m.source).join(" + "),
+  };
+}
