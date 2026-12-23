@@ -74,6 +74,46 @@ function clone(obj) {
   return obj == null ? obj : structuredClone(obj);
 }
 
+// Read-through / write-through in-memory cache for live Firestore so repeated
+// requests do not exhaust Spark daily read quotas (50k reads/day).
+const STATIC_COLLECTIONS = new Set([
+  COLLECTIONS.FOODS,
+  COLLECTIONS.RECIPES,
+  COLLECTIONS.UNITS,
+  COLLECTIONS.NUTRIENT_FACTORS,
+]);
+const listCache = new Map(); // col -> { items: Map<id, doc>, ts: number }
+const docCache = new Map(); // col -> Map<id, { data: doc | null, ts: number }>
+const whereCache = new Map(); // col -> Map<key, { items: doc[], ts: number }>
+const inFlightList = new Map();
+const inFlightDoc = new Map();
+
+function ttlFor(col) {
+  return STATIC_COLLECTIONS.has(col) ? 30 * 60 * 1000 : 60 * 1000;
+}
+
+function isQuotaError(err) {
+  return err?.code === 8 || /RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || ""));
+}
+
+function cachePutDoc(col, id, payload) {
+  if (!docCache.has(col)) docCache.set(col, new Map());
+  docCache.get(col).set(id, { data: clone(payload), ts: Date.now() });
+  const lc = listCache.get(col);
+  if (lc) {
+    if (payload == null) lc.items.delete(id);
+    else lc.items.set(id, clone(payload));
+  }
+  whereCache.delete(col);
+}
+
+function cacheDeleteDoc(col, id) {
+  if (docCache.has(col)) docCache.get(col).set(id, { data: null, ts: Date.now() });
+  const lc = listCache.get(col);
+  if (lc) lc.items.delete(id);
+  whereCache.delete(col);
+}
+
 export const store = {
   isLiveFirestore: Boolean(firestoreDb),
   db: firestoreDb,
@@ -85,17 +125,84 @@ export const store = {
       const doc = getMemCol(collection).get(key);
       return doc ? clone(doc) : null;
     }
-    const snap = await firestoreDb.collection(collection).doc(key).get();
-    if (!snap.exists) return null;
-    return { id: snap.id, ...snap.data() };
+
+    const now = Date.now();
+    const ttl = ttlFor(collection);
+    const lc = listCache.get(collection);
+    if (lc && now - lc.ts < ttl) {
+      const hit = lc.items.get(key);
+      return hit ? clone(hit) : null;
+    }
+    const dc = docCache.get(collection)?.get(key);
+    if (dc && now - dc.ts < ttl) {
+      return dc.data ? clone(dc.data) : null;
+    }
+
+    const flightKey = `${collection}::${key}`;
+    if (inFlightDoc.has(flightKey)) {
+      return clone(await inFlightDoc.get(flightKey));
+    }
+
+    const p = (async () => {
+      try {
+        const snap = await firestoreDb.collection(collection).doc(key).get();
+        const val = snap.exists ? { id: snap.id, ...snap.data() } : null;
+        if (!docCache.has(collection)) docCache.set(collection, new Map());
+        docCache.get(collection).set(key, { data: val, ts: Date.now() });
+        return val;
+      } catch (err) {
+        if (isQuotaError(err)) {
+          if (lc?.items.has(key)) return lc.items.get(key);
+          if (dc) return dc.data;
+        }
+        throw err;
+      } finally {
+        inFlightDoc.delete(flightKey);
+      }
+    })();
+    inFlightDoc.set(flightKey, p);
+    return clone(await p);
   },
 
   async list(collection) {
     if (!firestoreDb) {
       return Array.from(getMemCol(collection).values()).map(clone);
     }
-    const snap = await firestoreDb.collection(collection).get();
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+    const now = Date.now();
+    const ttl = ttlFor(collection);
+    const lc = listCache.get(collection);
+    if (lc && now - lc.ts < ttl) {
+      return Array.from(lc.items.values()).map(clone);
+    }
+
+    if (inFlightList.has(collection)) {
+      return (await inFlightList.get(collection)).map(clone);
+    }
+
+    const p = (async () => {
+      try {
+        const snap = await firestoreDb.collection(collection).get();
+        const itemsMap = new Map();
+        const rows = [];
+        for (const d of snap.docs) {
+          const obj = { id: d.id, ...d.data() };
+          itemsMap.set(d.id, obj);
+          rows.push(obj);
+        }
+        listCache.set(collection, { items: itemsMap, ts: Date.now() });
+        return rows;
+      } catch (err) {
+        if (isQuotaError(err) && lc) {
+          return Array.from(lc.items.values());
+        }
+        throw err;
+      } finally {
+        inFlightList.delete(collection);
+      }
+    })();
+    inFlightList.set(collection, p);
+    return (await p).map(clone);
   },
 
   async whereEq(collection, field, value) {
@@ -104,11 +211,42 @@ export const store = {
         .filter((d) => d[field] === value)
         .map(clone);
     }
-    const snap = await firestoreDb
-      .collection(collection)
-      .where(field, "==", value)
-      .get();
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+    const now = Date.now();
+    const ttl = ttlFor(collection);
+    const lc = listCache.get(collection);
+    if (lc && now - lc.ts < ttl) {
+      return Array.from(lc.items.values())
+        .filter((d) => d[field] === value)
+        .map(clone);
+    }
+
+    const wKey = `${field}::${JSON.stringify(value)}`;
+    const wc = whereCache.get(collection)?.get(wKey);
+    if (wc && now - wc.ts < ttl) {
+      return wc.items.map(clone);
+    }
+
+    try {
+      const snap = await firestoreDb
+        .collection(collection)
+        .where(field, "==", value)
+        .get();
+      const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (!whereCache.has(collection)) whereCache.set(collection, new Map());
+      whereCache.get(collection).set(wKey, { items: rows, ts: Date.now() });
+      return rows.map(clone);
+    } catch (err) {
+      if (isQuotaError(err)) {
+        if (lc) {
+          return Array.from(lc.items.values())
+            .filter((d) => d[field] === value)
+            .map(clone);
+        }
+        if (wc) return wc.items.map(clone);
+      }
+      throw err;
+    }
   },
 
   async find(collection, predicate) {
@@ -130,6 +268,7 @@ export const store = {
       return clone(payload);
     }
     await firestoreDb.collection(collection).doc(key).set(payload);
+    cachePutDoc(collection, key, payload);
     return payload;
   },
 
@@ -144,11 +283,11 @@ export const store = {
       col.set(key, updated);
       return clone(updated);
     }
-    const ref = firestoreDb.collection(collection).doc(key);
-    const snap = await ref.get();
-    if (!snap.exists) return null;
-    const updated = { ...snap.data(), ...patch, id: key };
-    await ref.set(updated, { merge: true });
+    const existing = await store.get(collection, key);
+    if (!existing) return null;
+    const updated = { ...existing, ...patch, id: key };
+    await firestoreDb.collection(collection).doc(key).set(updated, { merge: true });
+    cachePutDoc(collection, key, updated);
     return updated;
   },
 
@@ -158,10 +297,10 @@ export const store = {
     if (!firestoreDb) {
       return getMemCol(collection).delete(key);
     }
-    const ref = firestoreDb.collection(collection).doc(key);
-    const snap = await ref.get();
-    if (!snap.exists) return false;
-    await ref.delete();
+    const existing = await store.get(collection, key);
+    if (!existing) return false;
+    await firestoreDb.collection(collection).doc(key).delete();
+    cacheDeleteDoc(collection, key);
     return true;
   },
 
@@ -176,6 +315,7 @@ export const store = {
     const batch = firestoreDb.batch();
     for (const m of matches) {
       batch.delete(firestoreDb.collection(collection).doc(m.id));
+      cacheDeleteDoc(collection, m.id);
     }
     await batch.commit();
     return matches.length;
@@ -184,6 +324,10 @@ export const store = {
   async clearTestMemory() {
     if (!firestoreDb) {
       memoryCollections.clear();
+    } else {
+      listCache.clear();
+      docCache.clear();
+      whereCache.clear();
     }
   },
 };

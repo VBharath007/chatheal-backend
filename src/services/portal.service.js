@@ -47,10 +47,6 @@ function withPlanRecommendation(parsed) {
 async function createSession(user) {
   const token = randomBytes(32).toString("hex");
   const now = Date.now();
-  await store.removeWhere(
-    COLLECTIONS.SESSIONS,
-    (s) => Number(s.expires || 0) < now,
-  );
   const hashed = tokenHash(token);
   await store.set(COLLECTIONS.SESSIONS, hashed, {
     id: hashed,
@@ -527,10 +523,9 @@ export const service = {
     const day = todayKolkata();
     const weekAgo = pastDaysIso(6);
 
-    const [users, foodsList, allLogs, members, categories, healthAssessments, pubAssessments] =
+    const [users, allLogs, members, categories, healthAssessments, pubAssessments] =
       await Promise.all([
         store.list(COLLECTIONS.USERS),
-        store.list(COLLECTIONS.FOODS),
         store.list(COLLECTIONS.FOOD_LOGS),
         store.list(COLLECTIONS.DIET_MEMBERS),
         store.list(COLLECTIONS.DIET_CATEGORIES),
@@ -538,7 +533,17 @@ export const service = {
         store.list(COLLECTIONS.PUBLIC_ASSESSMENTS),
       ]);
 
-    const foodMap = new Map(foodsList.map((f) => [f.id, f]));
+    const foodMap = new Map();
+    const resolveLogFood = async (foodId) => {
+      if (foodMap.has(foodId)) return foodMap.get(foodId);
+      const found =
+        (await getIndbFoodById(foodId)) ||
+        (await store.get(COLLECTIONS.FOODS, foodId));
+      foodMap.set(foodId, found || null);
+      return found || null;
+    };
+    const uniqueFoodIds = [...new Set(allLogs.map((l) => l.food_id).filter(Boolean))];
+    await Promise.all(uniqueFoodIds.map(resolveLogFood));
     const catMap = new Map(categories.map((c) => [c.id, c]));
     const memberMap = new Map(members.map((m) => [m.user_id, m]));
     const assessMap = new Map(healthAssessments.map((a) => [a.user_id, a]));
@@ -781,10 +786,7 @@ export const service = {
 
   async foods(q) {
     const needle = String(q || "").trim().toLowerCase();
-    const [allFoods, indbRes] = await Promise.all([
-      store.list(COLLECTIONS.FOODS),
-      searchIndbFoods({ q: needle, limit: 30 }),
-    ]);
+    const indbRes = await searchIndbFoods({ q: needle, limit: 30 });
     const seen = new Set();
     const local = [];
     for (const f of indbRes.items) {
@@ -793,15 +795,18 @@ export const service = {
       seen.add(id);
       local.push(f);
     }
-    for (const f of allFoods) {
-      const id = String(f.foodId || f.id);
-      if (seen.has(id)) continue;
-      const nm = String(f.foodName || f.name || "").toLowerCase();
-      if (!needle || nm.includes(needle)) {
-        seen.add(id);
-        local.push(f);
+    if (!store.isLiveFirestore) {
+      const memFoods = await store.list(COLLECTIONS.FOODS);
+      for (const f of memFoods) {
+        const id = String(f.foodId || f.id);
+        if (seen.has(id)) continue;
+        const nm = String(f.foodName || f.name || "").toLowerCase();
+        if (!needle || nm.includes(needle)) {
+          seen.add(id);
+          local.push(f);
+        }
+        if (local.length >= 40) break;
       }
-      if (local.length >= 40) break;
     }
 
     if (!config.usdaKey || q.length < 2) {
@@ -849,16 +854,14 @@ export const service = {
 
   async logs(user, day, target) {
     const uid = user.role === "admin" && target ? target : user.id;
-    const [allLogs, allFoods] = await Promise.all([
-      store.whereEq(COLLECTIONS.FOOD_LOGS, "user_id", uid),
-      store.list(COLLECTIONS.FOODS),
-    ]);
-    const foodMap = new Map(allFoods.map((f) => [f.id, f]));
+    const allLogs = await store.whereEq(COLLECTIONS.FOOD_LOGS, "user_id", uid);
     const rows = [];
     for (const l of allLogs
       .filter((x) => x.date === day)
       .sort((a, b) => Number(a.seq || 0) - Number(b.seq || 0))) {
-      const f = foodMap.get(l.food_id) || (await getIndbFoodById(l.food_id));
+      const f =
+        (await getIndbFoodById(l.food_id)) ||
+        (await store.get(COLLECTIONS.FOODS, l.food_id));
       if (!f) continue;
       const factor = Number(l.grams || 0) / 100;
       rows.push({
@@ -877,8 +880,8 @@ export const service = {
 
   async addLog(user, d) {
     const found =
-      (await store.get(COLLECTIONS.FOODS, d.food_id)) ||
-      (await getIndbFoodById(d.food_id));
+      (await getIndbFoodById(d.food_id)) ||
+      (await store.get(COLLECTIONS.FOODS, d.food_id));
     ensure(found, 404, "Food not found");
     const id = randomUUID();
     await store.set(COLLECTIONS.FOOD_LOGS, id, {
@@ -897,15 +900,13 @@ export const service = {
     const uid = user.role === "admin" && target ? target : user.id;
     const end = new Date().toISOString().slice(0, 10);
     const start = new Date(Date.now() - 6 * 86400000).toISOString().slice(0, 10);
-    const [allLogs, allFoods] = await Promise.all([
-      store.whereEq(COLLECTIONS.FOOD_LOGS, "user_id", uid),
-      store.list(COLLECTIONS.FOODS),
-    ]);
-    const foodMap = new Map(allFoods.map((f) => [f.id, f]));
+    const allLogs = await store.whereEq(COLLECTIONS.FOOD_LOGS, "user_id", uid);
     const byDate = new Map();
     for (const l of allLogs) {
       if (l.date < start || l.date > end) continue;
-      const f = foodMap.get(l.food_id) || (await getIndbFoodById(l.food_id));
+      const f =
+        (await getIndbFoodById(l.food_id)) ||
+        (await store.get(COLLECTIONS.FOODS, l.food_id));
       if (!f) continue;
       const kcal = (Number(f.calories || 0) * Number(l.grams || 0)) / 100;
       byDate.set(l.date, (byDate.get(l.date) || 0) + kcal);

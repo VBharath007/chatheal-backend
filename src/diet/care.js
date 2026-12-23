@@ -244,14 +244,13 @@ async function wellness(id, d) {
 }
 
 async function submittedReportRows(id, d, includeDrafts = false) {
-  const [userReports, allPlans, userLogs, allFoods] = await Promise.all([
+  const [userReports, allPlans, userLogs] = await Promise.all([
     store.whereEq(COLLECTIONS.DIET_REPORTS, "user_id", id),
     store.list(COLLECTIONS.DIET_PLANS),
     includeDrafts ? store.whereEq(COLLECTIONS.FOOD_LOGS, "user_id", id) : Promise.resolve([]),
-    includeDrafts ? store.list(COLLECTIONS.FOODS) : Promise.resolve([]),
   ]);
   const planMap = new Map(allPlans.map((p) => [p.id, p]));
-  const foodMap = new Map(allFoods.map((f) => [f.id, f]));
+  const foodMap = new Map();
   const reports = userReports.filter(
     (r) => r.date === d && (includeDrafts || r.submitted_at),
   );
@@ -314,7 +313,13 @@ async function submittedReportRows(id, d, includeDrafts = false) {
   }
   if (includeDrafts) {
     for (const l of userLogs.filter((x) => x.date === d)) {
-      const f = foodMap.get(l.food_id) || (await getIndbFoodById(l.food_id));
+      let f = foodMap.get(l.food_id);
+      if (f === undefined) {
+        f =
+          (await getIndbFoodById(l.food_id)) ||
+          (await store.get(COLLECTIONS.FOODS, l.food_id));
+        foodMap.set(l.food_id, f || null);
+      }
       if (!f) continue;
       const factor = Number(l.grams || 0) / 100;
       rows.push({

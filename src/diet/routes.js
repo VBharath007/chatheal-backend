@@ -1800,14 +1800,13 @@ diet.get('/analytics', async (req, res, next) => {
     const targetId = req.user.role === 'admin' ? String(req.query.user_id || req.user.id) : req.user.id;
     const d = date.parse(req.query.date || todayIST());
     const dayDates = Array.from({ length: 7 }, (_, idx) => addDays(d, idx - 6));
-    const [userReports, allPlans, userLogs, dbFoods] = await Promise.all([
+    const [userReports, allPlans, userLogs] = await Promise.all([
       store.whereEq(COLLECTIONS.DIET_REPORTS, 'user_id', targetId),
       store.list(COLLECTIONS.DIET_PLANS),
       store.whereEq(COLLECTIONS.FOOD_LOGS, 'user_id', targetId),
-      store.list(COLLECTIONS.FOODS),
     ]);
     const planMap = new Map(allPlans.map(p => [p.id, p]));
-    const foodMap = new Map(dbFoods.map(f => [f.id, f]));
+    const foodMap = new Map();
 
     const dietRows = userReports
       .filter(r => r.date >= dayDates[0] && r.date <= d)
@@ -1815,7 +1814,13 @@ diet.get('/analytics', async (req, res, next) => {
 
     const logRows = [];
     for (const l of userLogs.filter(x => x.date >= dayDates[0] && x.date <= d)) {
-      const f = foodMap.get(l.food_id) || (await getIndbFoodById(l.food_id));
+      let f = foodMap.get(l.food_id);
+      if (f === undefined) {
+        f =
+          (await getIndbFoodById(l.food_id)) ||
+          (await store.get(COLLECTIONS.FOODS, l.food_id));
+        foodMap.set(l.food_id, f || null);
+      }
       if (!f) continue;
       logRows.push({
         date: l.date,

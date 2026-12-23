@@ -16,7 +16,7 @@ let lastRunMs = 0;
  * and auth sessions whose scheduled time + duration passed >= 1 hour ago.
  */
 export async function runGarbageCollection(force = false, nowMs = Date.now()) {
-  if (!force && nowMs - lastRunMs < 15000) {
+  if (!force && nowMs - lastRunMs < 10 * 60 * 1000) {
     return null;
   }
   lastRunMs = nowMs;
@@ -79,7 +79,7 @@ export async function runGarbageCollection(force = false, nowMs = Date.now()) {
   };
 }
 
-export function startGarbageCollector(intervalMs = 60 * 1000) {
+export function startGarbageCollector(intervalMs = 15 * 60 * 1000) {
   runGarbageCollection(true);
   const timer = setInterval(() => runGarbageCollection(true), intervalMs);
   if (typeof timer.unref === "function") timer.unref();
