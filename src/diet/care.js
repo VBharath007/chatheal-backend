@@ -355,18 +355,22 @@ care.get("/workspace", async (req, res, next) => {
         if (c.targets[k] == null) c.targets[k] = excelTargets[k];
       }
     }
-    const autoRows = await submittedReportRows(id, d, true);
-    if (!c) {
+    const autoRows = isAdmin
+      ? await submittedReportRows(id, d, true)
+      : c
+        ? await submittedReportRows(id, d, false)
+        : [];
+    if (!c && isAdmin) {
       if (autoRows.length || excelTargets) {
         c = {
           version: 0,
           rows: autoRows.slice(0, 100),
           targets: { ...p.targets },
           note: "",
-          published: autoRows.length > 0,
+          published: false,
         };
       }
-    } else if (Array.isArray(c.rows) && autoRows.length) {
+    } else if (c && Array.isArray(c.rows) && autoRows.length) {
       const autoByFood = new Map(
         autoRows.map((ar) => [String(ar.food || "").trim().toLowerCase(), ar]),
       );

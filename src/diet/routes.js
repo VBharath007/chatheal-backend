@@ -1427,9 +1427,10 @@ diet.put('/reports/review', admin, async (req, res, next) => {
         en.fat != null ||
         en.fiber != null;
       if (!hasAnyMacro && en.quantity == null && !en.image && !en.replacement_food) continue;
+      const changedText = en.status === 'changed' ? formatChangedMealText(en, item) : '';
       careRows.push({
         id: en.id || randomUUID(),
-        food: (en.status === 'changed' && en.replacement_food) || item?.food || 'Meal',
+        food: changedText || item?.food || 'Meal',
         portion: en.quantity != null ? `${en.quantity} ${en.unit || ''}`.trim() : item?.planned || '',
         servings: 1,
         image: en.image || null,

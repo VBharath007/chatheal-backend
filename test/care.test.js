@@ -333,3 +333,63 @@ test("copy submitted meals uses recorded values and excludes skipped foods", asy
   assert.equal(result.body.rows[0].protein, null);
   assert.equal(result.body.rows[1].food, "Extra fruit");
 });
+
+test("client nutrition chart stays hidden until admin clicks Check & Submit Report", async () => {
+  const gateDay = "2026-11-16";
+  await store.set(COLLECTIONS.DIET_PLANS, "gate-plan", {
+    id: "gate-plan",
+    category_id: "copy-category",
+    category_name: "Copy test",
+    week: gateDay,
+    status: "published",
+    title: "Gate plan",
+    items: [{ id: "m1", day: 0, meal: "Empty Stomach", food: "White Pumkin Juice", planned: "210 ml" }],
+    created_by: "coach",
+  });
+  await store.set(COLLECTIONS.DIET_RECIPIENTS, "gate-plan_alice", {
+    id: "gate-plan_alice",
+    plan_id: "gate-plan",
+    user_id: "alice",
+  });
+  // Client saves a draft/submitted report before admin reviews & submits it
+  await store.set(COLLECTIONS.DIET_REPORTS, `gate-plan_alice_${gateDay}`, {
+    id: `gate-plan_alice_${gateDay}`,
+    plan_id: "gate-plan",
+    user_id: "alice",
+    date: gateDay,
+    entries: [
+      { id: "m1", status: "planned", quantity: 210, unit: "ml", calories: 36.64, protein: 1.66 },
+    ],
+    extras: [],
+    submitted_at: null,
+    updated_at: new Date().toISOString(),
+  });
+
+  // Client workspace must NOT show chart rows until admin submits
+  const beforeAdmin = (await call(`/workspace?date=${gateDay}`, "GET", null, "alice")).body;
+  assert.equal(beforeAdmin.chart, null);
+  assert.equal(beforeAdmin.totals, null);
+
+  // Admin clicks "Check & Submit Report" (/diet/reports/review)
+  const adminSubmit = await fetch(base + "/diet/reports/review", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", cookie: cookies.coach },
+    body: JSON.stringify({
+      plan_id: "gate-plan",
+      user_id: "alice",
+      date: gateDay,
+      submit: true,
+      entries: [
+        { id: "m1", status: "planned", quantity: 210, unit: "ml", calories: 36.64, protein: 1.66 },
+      ],
+      extras: [],
+    }),
+  });
+  assert.equal(adminSubmit.status, 200);
+
+  // Now client sees the admin-verified chart rows
+  const afterAdmin = (await call(`/workspace?date=${gateDay}`, "GET", null, "alice")).body;
+  assert.ok(afterAdmin.chart && afterAdmin.chart.published === true);
+  assert.equal(afterAdmin.chart.rows.length, 1);
+  assert.equal(afterAdmin.chart.rows[0].calories, 36.64);
+});
