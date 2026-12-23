@@ -80,7 +80,8 @@ export async function runGarbageCollection(force = false, nowMs = Date.now()) {
 }
 
 export function startGarbageCollector(intervalMs = 15 * 60 * 1000) {
-  runGarbageCollection(true);
+  const bootTimer = setTimeout(() => runGarbageCollection(true), 60 * 1000);
+  if (typeof bootTimer.unref === "function") bootTimer.unref();
   const timer = setInterval(() => runGarbageCollection(true), intervalMs);
   if (typeof timer.unref === "function") timer.unref();
   return timer;

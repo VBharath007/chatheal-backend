@@ -81,46 +81,57 @@ export async function ensureFirestoreBootstrap() {
 
     await ensureBuiltInDietCategories();
 
-    const [existingLibrary, existingFoods] = await Promise.all([
-      store.list(COLLECTIONS.LIBRARY),
-      store.list(COLLECTIONS.FOODS),
-    ]);
+    const seedDone = await store.get(
+      COLLECTIONS.APP_MIGRATIONS,
+      "initial_seed_v1",
+    );
+    if (!seedDone) {
+      const [hasLibrary, hasFoods] = await Promise.all([
+        store.hasAny(COLLECTIONS.LIBRARY),
+        store.hasAny(COLLECTIONS.FOODS),
+      ]);
 
-    if (!existingLibrary.length || !existingFoods.length) {
-      const sample = JSON.parse(
-        readFileSync(new URL("./sample-data.json", import.meta.url), "utf8"),
-      );
-      if (!existingLibrary.length && Array.isArray(sample.content)) {
-        for (const c of sample.content) {
-          await store.set(COLLECTIONS.LIBRARY, c.id, {
-            id: c.id,
-            title: c.title,
-            category: c.category,
-            description: c.description,
-            ingredients: c.ingredients || "",
-            instructions: c.instructions || "",
-            duration: c.duration || 10,
-            calories: c.calories || 0,
-            image: c.image,
-            video_url: c.video_url || "",
-            published: c.published ?? 1,
-            ritual_label: c.ritual_label || "",
-          });
+      if (!hasLibrary || !hasFoods) {
+        const sample = JSON.parse(
+          readFileSync(new URL("./sample-data.json", import.meta.url), "utf8"),
+        );
+        if (!hasLibrary && Array.isArray(sample.content)) {
+          for (const c of sample.content) {
+            await store.set(COLLECTIONS.LIBRARY, c.id, {
+              id: c.id,
+              title: c.title,
+              category: c.category,
+              description: c.description,
+              ingredients: c.ingredients || "",
+              instructions: c.instructions || "",
+              duration: c.duration || 10,
+              calories: c.calories || 0,
+              image: c.image,
+              video_url: c.video_url || "",
+              published: c.published ?? 1,
+              ritual_label: c.ritual_label || "",
+            });
+          }
+        }
+        if (!hasFoods && Array.isArray(sample.foods)) {
+          for (const f of sample.foods) {
+            await store.set(COLLECTIONS.FOODS, f.id, {
+              id: f.id,
+              name: f.name,
+              calories: f.calories,
+              protein: f.protein,
+              carbs: f.carbs,
+              fat: f.fat,
+              source: f.source || "Illustrative seed",
+            });
+          }
         }
       }
-      if (!existingFoods.length && Array.isArray(sample.foods)) {
-        for (const f of sample.foods) {
-          await store.set(COLLECTIONS.FOODS, f.id, {
-            id: f.id,
-            name: f.name,
-            calories: f.calories,
-            protein: f.protein,
-            carbs: f.carbs,
-            fat: f.fat,
-            source: f.source || "Illustrative seed",
-          });
-        }
-      }
+
+      await store.set(COLLECTIONS.APP_MIGRATIONS, "initial_seed_v1", {
+        key: "initial_seed_v1",
+        applied_at: new Date().toISOString(),
+      });
     }
 
     console.log(

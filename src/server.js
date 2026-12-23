@@ -24,6 +24,10 @@ const workerCount =
       : 1;
 
 if (workerCount > 1 && cluster.isPrimary) {
+  const { ensureFirestoreBootstrap } = await import(
+    "./database/bootstrap-firestore.js"
+  );
+  await ensureFirestoreBootstrap();
   cluster.schedulingPolicy = cluster.SCHED_RR;
   console.log(
     `ChatHeal load balancer primary ${process.pid} starting ${workerCount} workers on port ${config.port}`,
@@ -38,14 +42,16 @@ if (workerCount > 1 && cluster.isPrimary) {
     cluster.fork();
   });
 } else {
-  const { ensureFirestoreBootstrap } = await import(
-    "./database/bootstrap-firestore.js"
-  );
-  await ensureFirestoreBootstrap();
+  if (!cluster.worker) {
+    const { ensureFirestoreBootstrap } = await import(
+      "./database/bootstrap-firestore.js"
+    );
+    await ensureFirestoreBootstrap();
+  }
   const { app } = await import("./app.js");
   const { startGarbageCollector } = await import("./services/gc.service.js");
   if (!cluster.worker || cluster.worker.id === 1) {
-    startGarbageCollector(60 * 1000);
+    startGarbageCollector(15 * 60 * 1000);
   }
   app.listen(config.port, () =>
     console.log(`ChatHeal API worker ${process.pid} on port ${config.port}`),

@@ -164,6 +164,21 @@ export const store = {
     return clone(await p);
   },
 
+  async hasAny(collection) {
+    if (!firestoreDb) {
+      return getMemCol(collection).size > 0;
+    }
+    const lc = listCache.get(collection);
+    if (lc && lc.items.size > 0) return true;
+    try {
+      const snap = await firestoreDb.collection(collection).limit(1).get();
+      return !snap.empty;
+    } catch (err) {
+      if (isQuotaError(err)) return true;
+      throw err;
+    }
+  },
+
   async list(collection) {
     if (!firestoreDb) {
       return Array.from(getMemCol(collection).values()).map(clone);
