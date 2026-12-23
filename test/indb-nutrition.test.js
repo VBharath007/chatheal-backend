@@ -174,6 +174,12 @@ test("8. Unit conversions respect SI, INDB.do category rules, and Units.xlsx wit
 
   // Dry solid A001 in ml must NOT assume 1 ml = 1 g
   assert.equal(convertIngredientToGrams(100, "ml", "A001", "Amaranth seed, black", units), null);
+
+  // Fruit/vegetable juice (even category D ash gourd) in ml & liter uses aqueous density
+  const juiceConv = convertIngredientToGrams(400, "ml", "D001", "Ash gourd (Benincasa hispida)", units, "White Pumkin Juice");
+  assert.equal(juiceConv.grams, 400);
+  const juiceRes = await resolveMealTextNutrition("White Pumkin Juice", 400, "ml");
+  assert.ok(juiceRes && Math.abs(juiceRes.calories - 69.79) < 0.05);
 });
 
 test("9 & 10. Cooking retention factors apply only to supported micronutrients and preserve missing values as null", async () => {

@@ -541,6 +541,7 @@ export async function resolveMealTextNutrition(foodText, quantity = null, unit =
         directMatch.code,
         directMatch.name,
         units,
+        raw,
       );
       weightGrams = conv?.grams ?? null;
     }
@@ -582,7 +583,7 @@ export async function resolveMealTextNutrition(foodText, quantity = null, unit =
     const qtyToUse = inline?.amount ?? (parts.length === 1 && explicitQty ? explicitQty : 100);
     const unitToUse = inline?.unit ?? (parts.length === 1 && explicitQty ? unit : "g");
 
-    const conv = convertIngredientToGrams(qtyToUse, unitToUse, match.code, match.name, units);
+    const conv = convertIngredientToGrams(qtyToUse, unitToUse, match.code, match.name, units, part);
     const weightGrams = conv?.grams ?? (unitToUse === "g" ? qtyToUse : null);
     if (!weightGrams || weightGrams <= 0) continue;
 

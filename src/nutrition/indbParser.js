@@ -511,16 +511,28 @@ async function parseUnits(filePath) {
   return [...baseUnits, ...ingredientUnits];
 }
 
+const LIQUID_BEVERAGE_PATTERN =
+  /\b(water|juice|milk|buttermilk|lassi|tea|coffee|chai|oil|ghee|vinegar|broth|soup|rasam|sambar|sharbat|smoothie|shake|drink|kanji|decoction|kashayam)\b/i;
+const OIL_LIQUID_PATTERN = /\b(oil|ghee|butter)\b/i;
+
 /**
  * Resolve ingredient amount to grams using exact INDB.do + Units.xlsx logic.
  */
-export function convertIngredientToGrams(amount, unit, foodCode, foodName, ingredientUnitList = []) {
+export function convertIngredientToGrams(
+  amount,
+  unit,
+  foodCode,
+  foodName,
+  ingredientUnitList = [],
+  mealContext = "",
+) {
   const qty = Number(amount);
   if (!Number.isFinite(qty) || qty <= 0) return null;
   const u = normalizeUnitAbbr(unit);
   const rawU = cleanStr(unit).toLowerCase();
   const cat = cleanStr(foodCode)[0]?.toUpperCase() || "";
   const fname = cleanStr(foodName).toLowerCase();
+  const textToInspect = `${fname} ${cleanStr(mealContext).toLowerCase()}`.trim();
 
   if (u === "g") return { grams: qty, source: "Direct gram weight" };
   if (u === "kg") return { grams: qty * 1000, source: "SI kg to g" };
@@ -572,12 +584,32 @@ export function convertIngredientToGrams(amount, unit, foodCode, foodName, ingre
     if (["G", "H", "I", "V", "X", "L", "T", "K", "E"].includes(cat)) {
       return { grams: qty, source: `INDB.do liquid ml=1g (${cat})` };
     }
+    if (LIQUID_BEVERAGE_PATTERN.test(textToInspect)) {
+      const density = OIL_LIQUID_PATTERN.test(textToInspect) ? 0.92 : 1;
+      return {
+        grams: qty * density,
+        source:
+          density === 1
+            ? "Aqueous beverage/juice liquid density (1.0 g/ml)"
+            : "Oil/fat liquid density (0.92 g/ml)",
+      };
+    }
     return null;
   }
 
   if (u === "liter") {
     if (["K", "E", "L", "V"].includes(cat)) {
       return { grams: qty * 1000, source: `SI liquid liter=1000g (${cat})` };
+    }
+    if (LIQUID_BEVERAGE_PATTERN.test(textToInspect)) {
+      const density = OIL_LIQUID_PATTERN.test(textToInspect) ? 0.92 : 1;
+      return {
+        grams: qty * 1000 * density,
+        source:
+          density === 1
+            ? "SI beverage/juice liter=1000g"
+            : "SI oil/fat liter=920g",
+      };
     }
     return null;
   }
