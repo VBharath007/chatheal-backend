@@ -515,6 +515,30 @@ const LIQUID_BEVERAGE_PATTERN =
   /\b(water|juice|milk|buttermilk|lassi|tea|coffee|chai|oil|ghee|vinegar|broth|soup|rasam|sambar|sharbat|smoothie|shake|drink|kanji|decoction|kashayam)\b/i;
 const OIL_LIQUID_PATTERN = /\b(oil|ghee|butter)\b/i;
 
+const COMMON_PIECE_WEIGHTS = [
+  { pattern: /\begg\s*yolk\b/i, grams: 16, source: "Units.xlsx (Egg yolk: 1 no = 16g)" },
+  { pattern: /\begg\s*white\b/i, grams: 34, source: "Units.xlsx (Egg white: 1 no = 34g)" },
+  { pattern: /\begg\b/i, grams: 50, source: "Units.xlsx (Egg: 1 no = 50g)" },
+  { pattern: /\bidl[iy]\b/i, grams: 45, source: "Standard South Indian Idli piece (45g)" },
+  { pattern: /\bmedu\s*vad[ai]\b|\bvad[ai]\b/i, grams: 45, source: "Standard Indian Vada piece (45g)" },
+  { pattern: /\bdosa[i]?\b/i, grams: 80, source: "Standard South Indian Dosa piece (80g)" },
+  { pattern: /\butt?app?am\b/i, grams: 95, source: "Standard Uttapam piece (95g)" },
+  { pattern: /\badai\b/i, grams: 85, source: "Standard Adai piece (85g)" },
+  { pattern: /\bappam\b/i, grams: 60, source: "Standard Appam piece (60g)" },
+  { pattern: /\bchapati\b|\broti\b|\bphulka\b/i, grams: 40, source: "Standard Indian Roti piece (40g)" },
+  { pattern: /\bparath?a\b|\bparotta\b/i, grams: 65, source: "Standard Indian Paratha piece (65g)" },
+  { pattern: /\bpoor?i\b/i, grams: 25, source: "Standard Indian Poori piece (25g)" },
+  { pattern: /\bbread\b/i, grams: 30, source: "Units.xlsx (Bread: 1 slice = 30g)" },
+  { pattern: /\bapple\b/i, grams: 150, source: "Standard medium Apple (150g)" },
+  { pattern: /\bbanana\b/i, grams: 110, source: "Standard medium Banana edible (110g)" },
+  { pattern: /\bguava\b/i, grams: 100, source: "Standard medium Guava (100g)" },
+  { pattern: /\borange\b/i, grams: 130, source: "Standard medium Orange edible (130g)" },
+  { pattern: /\bdate\b|\bdates\b|\bkhajoor\b/i, grams: 10, source: "Standard Date piece (10g)" },
+  { pattern: /\balmond\b|\bbadam\b/i, grams: 1.2, source: "Standard Almond piece (1.2g)" },
+  { pattern: /\bwalnut\b/i, grams: 4, source: "Standard Walnut half (4g)" },
+  { pattern: /\bcashew\b|\bkaju\b/i, grams: 1.5, source: "Standard Cashew piece (1.5g)" },
+];
+
 /**
  * Resolve ingredient amount to grams using exact INDB.do + Units.xlsx logic.
  */
@@ -625,6 +649,14 @@ export function convertIngredientToGrams(
   }
   if (fname === "fenugreek leaves") {
     return { grams: qty * 2, source: "INDB.do fenugreek leaves=2g" };
+  }
+
+  if (u === "piece") {
+    for (const pw of COMMON_PIECE_WEIGHTS) {
+      if (pw.pattern.test(textToInspect)) {
+        return { grams: qty * pw.grams, source: pw.source };
+      }
+    }
   }
 
   return null;

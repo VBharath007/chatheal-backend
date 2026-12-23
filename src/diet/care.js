@@ -10,7 +10,7 @@ import { getUploadDir } from "../routes/uploads.js";
 import { admin } from "../middleware/auth.js";
 import { ensure } from "../shared/errors.js";
 import { date } from "../shared/schemas.js";
-import { getIndbFoodById, resolveMealTextNutrition } from "../nutrition/nutritionEngine.js";
+import { formatChangedMealText, getIndbFoodById, resolveMealTextNutrition } from "../nutrition/nutritionEngine.js";
 
 export const care = Router();
 const today = () =>
@@ -263,10 +263,8 @@ async function submittedReportRows(id, d, includeDrafts = false) {
       if (e.status === "skipped") continue;
       const item = items.find((i) => i.id === e.id);
       const hasRecordedMacros = keys.some((k) => e[k] !== undefined);
-      const foodLabel =
-        (e.status === "changed" && e.replacement_food) ||
-        item?.food ||
-        "Meal";
+      const changedText = e.status === "changed" ? formatChangedMealText(e, item) : "";
+      const foodLabel = changedText || item?.food || "Meal";
       const est = !hasRecordedMacros
         ? await resolveMealTextNutrition(
             e.status === "planned"

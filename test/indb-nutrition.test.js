@@ -180,6 +180,13 @@ test("8. Unit conversions respect SI, INDB.do category rules, and Units.xlsx wit
   assert.equal(juiceConv.grams, 400);
   const juiceRes = await resolveMealTextNutrition("White Pumkin Juice", 400, "ml");
   assert.ok(juiceRes && Math.abs(juiceRes.calories - 69.79) < 0.05);
+
+  // Piece counts & multi-item South Indian combo (e.g. 3 piece Idli + 150 ml Sambar)
+  const idliPiece = convertIngredientToGrams(3, "piece", "ASC144", "Idli", units, "Idli");
+  assert.equal(idliPiece.grams, 135);
+  const combo = await resolveMealTextNutrition("3 piece Idli + 150 ml Sambar", 3, "piece");
+  assert.ok(combo && combo.matchedFoods.length === 2);
+  assert.ok(combo.calories > 300 && combo.calories < 360);
 });
 
 test("9 & 10. Cooking retention factors apply only to supported micronutrients and preserve missing values as null", async () => {

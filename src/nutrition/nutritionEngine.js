@@ -450,21 +450,58 @@ export async function calculateCustomRecipe({
 
 function extractInlineGrams(segmentText) {
   const s = String(segmentText || "");
-  const gMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:gm|g|grams?)\b/i);
-  if (gMatch) return { amount: Number(gMatch[1]), unit: "g" };
-  const mlMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:ml|millilitres?|milliliters?)\b/i);
-  if (mlMatch) return { amount: Number(mlMatch[1]), unit: "ml" };
-  const lMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:liters?|litres?|l)\b/i);
-  if (lMatch) return { amount: Number(lMatch[1]), unit: "liter" };
-  const tbspMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:tbsps?|tbs|tablespoons?)\b/i);
-  if (tbspMatch) return { amount: Number(tbspMatch[1]), unit: "tbsp" };
-  const tspMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:tsps?|teaspoons?)\b/i);
-  if (tspMatch) return { amount: Number(tspMatch[1]), unit: "tsp" };
-  const cupMatch = s.match(/(\d+(?:\.\d+)?)\s*(?:cups?)\b/i);
-  if (cupMatch) return { amount: Number(cupMatch[1]), unit: "cup" };
-  const countPrefix = s.match(/^(\d+(?:\.\d+)?)\s+(?:whole\s+)?(egg|eggs|idli|idly|dosa|dosai|chapati|roti|banana|apple|guava)\b/i);
-  if (countPrefix) return { amount: Number(countPrefix[1]), unit: "piece" };
+  const patterns = [
+    { re: /(\d+(?:\.\d+)?)\s*(?:kg|kilograms?)\b/i, unit: "kg" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:mg|milligrams?)\b/i, unit: "mg" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:gm|gms|grams?|g)\b/i, unit: "g" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:ml|millilitres?|milliliters?)\b/i, unit: "ml" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:liters?|litres?|l)\b/i, unit: "liter" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:tbsps?|tbs|tablespoons?)\b/i, unit: "tbsp" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:tsps?|teaspoons?)\b/i, unit: "tsp" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:cups?)\b/i, unit: "cup" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:pieces?|pcs?|nos?)\b/i, unit: "piece" },
+    { re: /(\d+(?:\.\d+)?)\s*(?:servings?)\b/i, unit: "serving" },
+  ];
+  for (const { re, unit } of patterns) {
+    const m = s.match(re);
+    if (m) {
+      const cleanedText = s.replace(m[0], " ").replace(/\s+/g, " ").trim();
+      return { amount: Number(m[1]), unit, cleanedText };
+    }
+  }
+  const countPrefix = s.match(
+    /^(\d+(?:\.\d+)?)\s+(?:whole\s+)?(egg|eggs|idli|idly|dosa|dosai|chapati|roti|phulka|paratha|poori|puri|vada|vadai|banana|apple|guava|orange|dates?)\b/i,
+  );
+  if (countPrefix) {
+    const cleanedText = s.replace(/^(\d+(?:\.\d+)?)\s+(?:whole\s+)?/i, "").trim();
+    return { amount: Number(countPrefix[1]), unit: "piece", cleanedText };
+  }
   return null;
+}
+
+export function formatChangedMealText(entry, planItem = null) {
+  if (!entry) return "";
+  if (entry.status !== "changed") {
+    return `${planItem?.food || ""} ${planItem?.planned || ""}`.trim();
+  }
+  const baseFood = String(entry.replacement_food || entry.note || "").trim();
+  const basePart =
+    baseFood && entry.quantity != null
+      ? `${entry.quantity} ${entry.unit || "g"} ${baseFood}`.trim()
+      : baseFood;
+  const sideParts = Array.isArray(entry.side_foods)
+    ? entry.side_foods
+        .filter((sf) => sf && String(sf.food || "").trim())
+        .map((sf) => {
+          const f = String(sf.food || "").trim();
+          const q = sf.quantity != null && Number(sf.quantity) > 0 ? Number(sf.quantity) : null;
+          return q != null ? `${q} ${sf.unit || "g"} ${f}`.trim() : f;
+        })
+    : [];
+  if (sideParts.length > 0) {
+    return [basePart, ...sideParts].filter(Boolean).join(" + ");
+  }
+  return baseFood || `${planItem?.food || ""} ${planItem?.planned || ""}`.trim();
 }
 
 async function matchSingleFoodOrRecipe(segmentText) {
@@ -528,16 +565,22 @@ export async function resolveMealTextNutrition(foodText, quantity = null, unit =
   const { units } = await ensureDatasetLoaded();
   const explicitQty = quantity != null && Number.isFinite(Number(quantity)) && Number(quantity) > 0 ? Number(quantity) : null;
 
-  // Try matching the full text directly first when explicit quantity is provided (e.g. "White Pumkin Juice", 500, "g")
-  const directMatch = await matchSingleFoodOrRecipe(raw);
-  if (directMatch && explicitQty !== null) {
+  const isMultiItem = /\s*[+]\s*|\s+\band\b\s+/i.test(raw);
+  const inlineDirect = extractInlineGrams(raw);
+  const directQuery = !isMultiItem && inlineDirect?.cleanedText ? inlineDirect.cleanedText : raw;
+
+  // Try matching the full text directly first when single dish
+  const directMatch = isMultiItem ? null : await matchSingleFoodOrRecipe(directQuery);
+  const effectiveQty = explicitQty ?? inlineDirect?.amount ?? null;
+  const effectiveUnit = explicitQty !== null ? (unit || "g") : (inlineDirect?.unit || unit || "g");
+  if (directMatch && effectiveQty !== null) {
     let weightGrams = null;
-    if (unit === "serving") {
-      weightGrams = explicitQty * 150;
+    if (effectiveUnit === "serving") {
+      weightGrams = effectiveQty * 150;
     } else {
       const conv = convertIngredientToGrams(
-        explicitQty,
-        unit || "g",
+        effectiveQty,
+        effectiveUnit,
         directMatch.code,
         directMatch.name,
         units,
@@ -551,20 +594,37 @@ export async function resolveMealTextNutrition(foodText, quantity = null, unit =
         v === null || v === undefined || !Number.isFinite(v)
           ? null
           : Math.round(((v * weightGrams) / 100) * 100) / 100;
+      const cal = scale(n.energy_kcal);
+      const pro = scale(n.protein_g);
+      const carb = scale(n.carb_g);
+      const fat = scale(n.fat_g);
+      const fib = scale(n.fibre_g);
       return {
-        calories: scale(n.energy_kcal),
-        protein: scale(n.protein_g),
-        carbs: scale(n.carb_g),
-        fat: scale(n.fat_g),
-        fiber: scale(n.fibre_g),
+        calories: cal,
+        protein: pro,
+        carbs: carb,
+        fat,
+        fiber: fib,
         weightGrams,
-        matchedFoods: [{ code: directMatch.code, name: directMatch.name, weightGrams, source: directMatch.source }],
+        matchedFoods: [
+          {
+            code: directMatch.code,
+            name: directMatch.name,
+            weightGrams,
+            calories: cal,
+            protein: pro,
+            carbs: carb,
+            fat,
+            fiber: fib,
+            source: directMatch.source,
+          },
+        ],
         source: directMatch.source,
       };
     }
   }
 
-  // Otherwise split multi-ingredient meal descriptions (e.g. "2 whole egg boiled + curd 150 g, ...")
+  // Otherwise split multi-ingredient meal descriptions (e.g. "3 piece Idli + 150 ml Sambar")
   const parts = raw
     .split(/\s*[+,]+\s*|\s+\band\b\s+/i)
     .map((p) => p.trim())
@@ -577,23 +637,45 @@ export async function resolveMealTextNutrition(foodText, quantity = null, unit =
   const matchedFoods = [];
 
   for (const part of parts) {
-    const match = await matchSingleFoodOrRecipe(part);
-    if (!match) continue;
     const inline = extractInlineGrams(part);
+    const searchQuery = inline?.cleanedText || part;
+    const match = (await matchSingleFoodOrRecipe(searchQuery)) || (await matchSingleFoodOrRecipe(part));
+    if (!match) continue;
     const qtyToUse = inline?.amount ?? (parts.length === 1 && explicitQty ? explicitQty : 100);
     const unitToUse = inline?.unit ?? (parts.length === 1 && explicitQty ? unit : "g");
 
-    const conv = convertIngredientToGrams(qtyToUse, unitToUse, match.code, match.name, units, part);
-    const weightGrams = conv?.grams ?? (unitToUse === "g" ? qtyToUse : null);
+    let weightGrams = null;
+    if (unitToUse === "serving") {
+      weightGrams = qtyToUse * 150;
+    } else {
+      const conv = convertIngredientToGrams(qtyToUse, unitToUse, match.code, match.name, units, part);
+      weightGrams = conv?.grams ?? (unitToUse === "g" ? qtyToUse : null);
+    }
     if (!weightGrams || weightGrams <= 0) continue;
 
     const n = match.nutrientsPer100g;
-    if (n.energy_kcal != null) { cal += (n.energy_kcal * weightGrams) / 100; hasCal = true; }
-    if (n.protein_g != null) { pro += (n.protein_g * weightGrams) / 100; hasPro = true; }
-    if (n.carb_g != null) { carb += (n.carb_g * weightGrams) / 100; hasCarb = true; }
-    if (n.fat_g != null) { fat += (n.fat_g * weightGrams) / 100; hasFat = true; }
-    if (n.fibre_g != null) { fib += (n.fibre_g * weightGrams) / 100; hasFib = true; }
-    matchedFoods.push({ code: match.code, name: match.name, weightGrams, source: match.source });
+    const partCal = n.energy_kcal != null ? (n.energy_kcal * weightGrams) / 100 : null;
+    const partPro = n.protein_g != null ? (n.protein_g * weightGrams) / 100 : null;
+    const partCarb = n.carb_g != null ? (n.carb_g * weightGrams) / 100 : null;
+    const partFat = n.fat_g != null ? (n.fat_g * weightGrams) / 100 : null;
+    const partFib = n.fibre_g != null ? (n.fibre_g * weightGrams) / 100 : null;
+    if (partCal != null) { cal += partCal; hasCal = true; }
+    if (partPro != null) { pro += partPro; hasPro = true; }
+    if (partCarb != null) { carb += partCarb; hasCarb = true; }
+    if (partFat != null) { fat += partFat; hasFat = true; }
+    if (partFib != null) { fib += partFib; hasFib = true; }
+    const round2 = (v) => (v == null ? null : Math.round(v * 100) / 100);
+    matchedFoods.push({
+      code: match.code,
+      name: match.name,
+      weightGrams,
+      calories: round2(partCal),
+      protein: round2(partPro),
+      carbs: round2(partCarb),
+      fat: round2(partFat),
+      fiber: round2(partFib),
+      source: match.source,
+    });
   }
 
   if (!matchedFoods.length) return null;

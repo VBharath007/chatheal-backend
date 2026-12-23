@@ -11,7 +11,7 @@ import { date } from '../shared/schemas.js';
 import { scanFoodWithNutriScan, lookupFoodWithNutriScan, isNutriScanAvailable } from './nutriscan.js';
 import { ensureBuiltInDietCategories, syncAllUnassignedDietMembers } from './categories.js';
 import { createNotification } from '../services/portal.service.js';
-import { getIndbFoodById, resolveMealTextNutrition } from '../nutrition/nutritionEngine.js';
+import { formatChangedMealText, getIndbFoodById, resolveMealTextNutrition } from '../nutrition/nutritionEngine.js';
 
 export const diet = Router();
 export const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
@@ -787,7 +787,8 @@ diet.get('/today', async (req, res, next) => {
 
 const nutrient = z.number().nonnegative().max(100000).nullable().optional();
 const imageStr = z.string().max(700000).refine(s => !s || /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(s), 'Upload a JPG, PNG or WebP image').optional();
-const entry = z.object({ id: z.string(), status: z.enum(['planned', 'changed', 'skipped']), quantity: z.number().positive().max(100000).nullable().default(null), unit: z.enum(['g', 'ml', 'piece', 'cup', 'tbsp', 'tsp', 'serving', 'liter']).default('g'), note: z.string().max(1000).default(''), replacement_food: z.string().max(300).optional(), calories: nutrient, protein: nutrient, carbs: nutrient, fat: nutrient, fiber: nutrient, image: imageStr }).refine(x => x.status !== 'changed' || x.quantity !== null, 'Enter actual quantity');
+const sideFood = z.object({ food: z.string().max(300), quantity: z.number().positive().max(100000).nullable().optional(), unit: z.enum(['g', 'ml', 'piece', 'cup', 'tbsp', 'tsp', 'serving', 'liter']).default('g') });
+const entry = z.object({ id: z.string(), status: z.enum(['planned', 'changed', 'skipped']), quantity: z.number().positive().max(100000).nullable().default(null), unit: z.enum(['g', 'ml', 'piece', 'cup', 'tbsp', 'tsp', 'serving', 'liter']).default('g'), note: z.string().max(1000).default(''), replacement_food: z.string().max(1000).optional(), side_foods: z.array(sideFood).max(15).optional(), calories: nutrient, protein: nutrient, carbs: nutrient, fat: nutrient, fiber: nutrient, image: imageStr }).refine(x => x.status !== 'changed' || x.quantity !== null, 'Enter actual quantity');
 const extra = z.object({ food: text, quantity: z.number().positive().max(100000), unit: z.enum(['g', 'ml', 'piece', 'cup', 'tbsp', 'tsp', 'serving', 'liter']), calories: nutrient, protein: nutrient, carbs: nutrient, fat: nutrient, fiber: nutrient, note: z.string().max(1000).optional(), image: imageStr });
 
 diet.put('/report', async (req, res, next) => {
@@ -817,10 +818,7 @@ diet.put('/report', async (req, res, next) => {
           en.fiber != null;
         if (hasAnyMacro) return en;
         const planItem = expected.find((i) => i.id === en.id);
-        const targetFood =
-          en.status === 'changed' && (en.replacement_food || en.note)
-            ? en.replacement_food || en.note
-            : `${planItem?.food || ''} ${planItem?.planned || ''}`;
+        const targetFood = formatChangedMealText(en, planItem);
         const calc = await resolveMealTextNutrition(targetFood, en.quantity, en.unit);
         if (!calc) return en;
         return {
@@ -1326,10 +1324,7 @@ diet.get('/reports', admin, async (req, res, next) => {
               en.fiber != null;
             if (hasAny) return en;
             const item = (r.items || []).find((i) => i.id === en.id);
-            const targetFood =
-              en.status === 'changed' && (en.replacement_food || en.note)
-                ? en.replacement_food || en.note
-                : `${item?.food || ''} ${item?.planned || ''}`;
+            const targetFood = formatChangedMealText(en, item);
             const calc = await resolveMealTextNutrition(targetFood, en.quantity, en.unit);
             if (!calc) return en;
             return {
@@ -1610,8 +1605,9 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
                   : e?.status === 'planned'
                     ? 'As planned'
                     : '-';
-            const foodText = e?.replacement_food
-              ? `${i.food} (Ate: ${e.replacement_food})`
+            const ateText = formatChangedMealText(e, i);
+            const foodText = e?.status === 'changed' && ateText
+              ? `${i.food} (Ate: ${ateText})`
               : i.food;
             const vals = [
               r.name || 'Client',
@@ -1852,9 +1848,7 @@ diet.get('/analytics', async (req, res, next) => {
             fiber += Number(e.fiber) || 0;
           } else {
             const pItem = planItems.find(pi => pi.id === e.id);
-            const foodText = e.status === 'changed' && (e.replacement_food || e.note)
-              ? (e.replacement_food || e.note)
-              : `${pItem?.food || ''} ${pItem?.planned || ''}`;
+            const foodText = formatChangedMealText(e, pItem);
             const est = await resolveMealTextNutrition(foodText, e.quantity, e.unit);
             if (est) {
               calories += est.calories || 0;
