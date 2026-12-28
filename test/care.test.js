@@ -392,4 +392,18 @@ test("client nutrition chart stays hidden until admin clicks Check & Submit Repo
   assert.ok(afterAdmin.chart && afterAdmin.chart.published === true);
   assert.equal(afterAdmin.chart.rows.length, 1);
   assert.equal(afterAdmin.chart.rows[0].calories, 36.64);
+
+  // Client downloading printable weekly chart Excel gets transposed Days-on-top + tick rows
+  const xlsxRes = await fetch(`${base}/diet/plans/gate-plan/source.xlsx`, {
+    headers: { cookie: cookies.alice },
+  });
+  assert.equal(xlsxRes.status, 200);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(await xlsxRes.arrayBuffer()));
+  const ws = wb.worksheets[0];
+  assert.equal(ws.pageSetup.orientation, "landscape");
+  assert.equal(ws.getRow(4).getCell(1).value, "Meal / Routine");
+  assert.ok(String(ws.getRow(4).getCell(2).value).includes("Monday"));
+  assert.equal(ws.getRow(5).getCell(1).value, "EMPTY STOMACH");
+  assert.equal(ws.getRow(6).getCell(2).value, "☐ Done");
 });

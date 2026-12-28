@@ -575,6 +575,181 @@ async function canReadPlan(user, plan) {
   return recs.some(r => r.plan_id === plan.id);
 }
 
+async function buildPrintableWeeklyPlanWorkbook(p, items) {
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet((p.title ? String(p.title) : 'Weekly Diet Chart').slice(0, 28), {
+    pageSetup: {
+      paperSize: 9,
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 1,
+      margins: { left: 0.35, right: 0.35, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 },
+    },
+  });
+
+  const activeDayIndexes = [];
+  for (let dIdx = 0; dIdx < 7; dIdx++) {
+    if (items.some((i) => i.day === dIdx)) activeDayIndexes.push(dIdx);
+  }
+  const dayIndexes = activeDayIndexes.length ? activeDayIndexes : [0, 1, 2, 3, 4, 5, 6];
+  const meals = [...new Set(items.map((i) => i.meal).filter(Boolean))];
+  const totalCols = 1 + dayIndexes.length;
+
+  const fmtShort = (dIdx) => {
+    if (!p.week) return days[dIdx];
+    const iso = addDays(p.week, dIdx);
+    const dt = new Date(iso + 'T00:00:00Z');
+    const dd = dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+    return `${days[dIdx]}\n(${dd})`;
+  };
+
+  const thinBorder = {
+    top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  };
+  const mealBottomBorder = {
+    top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    bottom: { style: 'medium', color: { argb: 'FF99D5C4' } },
+    left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+  };
+
+  // Title banner
+  ws.addRow(['ChatHeal · Weekly Diet & Habit Checklist Chart']);
+  ws.mergeCells(1, 1, 1, totalCols);
+  const r1 = ws.getRow(1);
+  r1.height = 28;
+  r1.getCell(1).font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+  r1.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C3A' } };
+  r1.getCell(1).alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+  // Subtitle banner
+  const weekTag = p.program_week ? `Week ${p.program_week} · ` : '';
+  const rangeTag = p.week ? `${p.week} to ${addDays(p.week, 6)}` : '';
+  ws.addRow([`${weekTag}${p.title || 'Weekly Diet Plan'}${p.category_name ? ` · ${p.category_name}` : ''}${rangeTag ? ` · ${rangeTag}` : ''}`]);
+  ws.mergeCells(2, 1, 2, totalCols);
+  const r2 = ws.getRow(2);
+  r2.height = 22;
+  r2.getCell(1).font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0F4C3A' } };
+  r2.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6F6F1' } };
+  r2.getCell(1).alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+  // How-to-use instruction banner
+  ws.addRow(['How to use: Print & stick this chart on your wall/fridge — tick ☐ Done as you finish each meal every day!']);
+  ws.mergeCells(3, 1, 3, totalCols);
+  const r3 = ws.getRow(3);
+  r3.height = 20;
+  r3.getCell(1).font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF475569' } };
+  r3.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+  r3.getCell(1).alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+  // Table header: Days across the top
+  const headerRow = ws.addRow(['Meal / Routine', ...dayIndexes.map(fmtShort)]);
+  headerRow.height = 34;
+  headerRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+    cell.alignment = {
+      vertical: 'middle',
+      horizontal: colNumber === 1 ? 'left' : 'center',
+      wrapText: true,
+    };
+    cell.border = thinBorder;
+  });
+
+  // Meal slots going down (each meal = Food Plan row + Checkoff row)
+  const colWidths = [22, ...dayIndexes.map(() => 25)];
+  for (const meal of meals) {
+    const foodVals = [
+      String(meal).toUpperCase(),
+      ...dayIndexes.map((dIdx) => {
+        const list = items
+          .filter((i) => i.day === dIdx && i.meal === meal)
+          .map((i) => (i.planned ? `${i.food} (${i.planned})` : i.food));
+        if (!list.length) return '—';
+        return list.length > 1 ? list.map((x) => `• ${x}`).join('\n') : list[0];
+      }),
+    ];
+    const foodRow = ws.addRow(foodVals);
+    foodRow.height = calcRowHeight(foodVals, colWidths);
+    foodRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      cell.border = thinBorder;
+      if (colNumber === 1) {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F4C3A' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0FDF9' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+      } else {
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF1E293B' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+        cell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true };
+      }
+    });
+
+    const tickVals = [
+      '  ✓ Completed?',
+      ...dayIndexes.map((dIdx) => {
+        const hasFood = items.some((i) => i.day === dIdx && i.meal === meal);
+        return hasFood ? '☐ Done' : '—';
+      }),
+    ];
+    const tickRow = ws.addRow(tickVals);
+    tickRow.height = 22;
+    tickRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      cell.border = mealBottomBorder;
+      if (colNumber === 1) {
+        cell.font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF475569' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'left' };
+      } else {
+        cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0D7261' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF7FBF9' } };
+        cell.alignment = { vertical: 'middle', horizontal: 'center' };
+        if (cell.value === '☐ Done') {
+          cell.dataValidation = {
+            type: 'list',
+            allowBlank: true,
+            formulae: ['"☐ Done,✔ Taken,✕ Skipped"'],
+          };
+        }
+      }
+    });
+  }
+
+  // Bottom overall daily checklist row
+  const summaryRow = ws.addRow([
+    'DAILY CHECKLIST',
+    ...dayIndexes.map(() => '☐ All Meals Done!'),
+  ]);
+  summaryRow.height = 26;
+  summaryRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+    cell.border = thinBorder;
+    if (colNumber === 1) {
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C3A' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'left' };
+    } else {
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F4C3A' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6F6F1' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.dataValidation = {
+        type: 'list',
+        allowBlank: true,
+        formulae: ['"☐ All Meals Done!,✔ Day Complete"'],
+      };
+    }
+  });
+
+  ws.columns.forEach((c, idx) => {
+    c.width = colWidths[idx] || 25;
+  });
+  ws.views = [{ state: 'frozen', xSplit: 1, ySplit: 4 }];
+
+  return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
 diet.get('/plans/:id/source.xlsx', async (req, res, next) => {
   try {
     const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
@@ -582,37 +757,14 @@ diet.get('/plans/:id/source.xlsx', async (req, res, next) => {
     const rawName = (p.source_file_name || `${p.title || 'diet-plan'}.xlsx`).replace(/[^a-zA-Z0-9._-]/g, '_');
     const fileName = (rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`).replace(/(\.xlsx)+$/i, '.xlsx');
 
+    const items = parseJson(p.items, []);
     let buf;
-    if (p.source_file_base64) {
+    if (items.length > 0) {
+      buf = await buildPrintableWeeklyPlanWorkbook(p, items);
+    } else if (p.source_file_base64) {
       buf = Buffer.from(p.source_file_base64, 'base64');
     } else {
-      const wb = new ExcelJS.Workbook();
-      const ws = wb.addWorksheet(p.title ? String(p.title).slice(0, 28) : 'Diet Plan');
-      const items = parseJson(p.items, []);
-      const meals = [...new Set(items.map(i => i.meal))];
-      ws.addRow(['Day', ...meals]);
-      for (let dIdx = 0; dIdx < 7; dIdx++) {
-        const dayItems = items.filter(i => i.day === dIdx);
-        if (!dayItems.length) continue;
-        ws.addRow([
-          days[dIdx],
-          ...meals.map(m =>
-            dayItems
-              .filter(i => i.meal === m)
-              .map(i => (i.planned ? `${i.food} (${i.planned})` : i.food))
-              .join(' + '),
-          ),
-        ]);
-      }
-      ws.columns.forEach((c, idx) => {
-        c.width = idx === 0 ? 15 : 32;
-        c.alignment = { vertical: 'middle', wrapText: true };
-      });
-      const h = ws.getRow(1);
-      h.height = 28;
-      h.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-      h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
-      buf = Buffer.from(await wb.xlsx.writeBuffer());
+      buf = await buildPrintableWeeklyPlanWorkbook(p, []);
     }
 
     res.set({
