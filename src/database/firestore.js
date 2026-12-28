@@ -33,6 +33,7 @@ export const COLLECTIONS = {
   CARE_PROFILES: "care_profiles",
   CARE_CHARTS: "care_charts",
   CARE_WELLNESS: "care_wellness",
+  CARE_WEIGHTS: "care_weights",
   CARE_FILES: "care_files",
   APP_MIGRATIONS: "app_migrations",
 };

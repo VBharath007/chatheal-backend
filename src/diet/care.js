@@ -11,6 +11,7 @@ import { admin } from "../middleware/auth.js";
 import { ensure } from "../shared/errors.js";
 import { date } from "../shared/schemas.js";
 import { formatChangedMealText, getIndbFoodById, resolveMealTextNutrition } from "../nutrition/nutritionEngine.js";
+import { createNotification } from "../services/portal.service.js";
 
 export const care = Router();
 const today = () =>
@@ -548,6 +549,155 @@ care.put("/wellness", async (req, res, next) => {
       version: version + 1,
     });
     res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+function summarizeWeights(rawEntries = [], todayDate = today()) {
+  const entries = [...rawEntries]
+    .filter((x) => x && x.date && Number.isFinite(Number(x.weight_kg)))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .map((x) => ({
+      id: x.id,
+      date: x.date,
+      weight_kg: Math.round(Number(x.weight_kg) * 100) / 100,
+      note: String(x.note || ""),
+      updated_by: x.updated_by || "",
+      updated_role: x.updated_role || "",
+      updated_at: x.updated_at || "",
+    }));
+
+  const todayEntry = entries.find((e) => e.date === todayDate) || null;
+  const latestEntry = entries.length ? entries[entries.length - 1] : null;
+  const firstEntry = entries.length ? entries[0] : null;
+  const refEntry = todayEntry || latestEntry;
+  const refIdx = refEntry ? entries.findIndex((e) => e.date === refEntry.date) : -1;
+  const prevEntry = refIdx > 0 ? entries[refIdx - 1] : null;
+
+  const delta_kg =
+    refEntry && prevEntry
+      ? Math.round((refEntry.weight_kg - prevEntry.weight_kg) * 100) / 100
+      : null;
+  const total_change_kg =
+    latestEntry && firstEntry && entries.length > 1
+      ? Math.round((latestEntry.weight_kg - firstEntry.weight_kg) * 100) / 100
+      : null;
+
+  return {
+    today: todayDate,
+    today_logged: Boolean(todayEntry),
+    today_weight_kg: todayEntry?.weight_kg ?? null,
+    latest_weight_kg: latestEntry?.weight_kg ?? null,
+    latest_date: latestEntry?.date ?? null,
+    start_weight_kg: firstEntry?.weight_kg ?? null,
+    delta_kg,
+    total_change_kg,
+    needs_reminder: !todayEntry,
+    entries,
+  };
+}
+
+care.get("/weights", async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const todayDate = today();
+    const raw = await store.whereEq(COLLECTIONS.CARE_WEIGHTS, "user_id", id);
+    const summary = summarizeWeights(raw, todayDate);
+
+    // Create one daily notification reminder if client hasn't logged today's weight yet
+    if (req.user.role === "client" && summary.needs_reminder) {
+      const remId = `weight-reminder-${id}-${todayDate}`;
+      try {
+        const exists = await store.get(COLLECTIONS.NOTIFICATIONS, remId);
+        if (!exists) {
+          const clientUser = await store.get(COLLECTIONS.USERS, id);
+          await store.set(COLLECTIONS.NOTIFICATIONS, remId, {
+            id: remId,
+            scope: "client",
+            target_user_id: id,
+            target_email: String(clientUser?.email || "").toLowerCase(),
+            type: "weight_reminder",
+            title: "Daily Weight Check-in Reminder",
+            message: `Please update your weight for today (${todayDate}) on your overview page so your coach can track your progress.`,
+            created_by: "system",
+            created_at: new Date().toISOString(),
+            read_by: [],
+          });
+        }
+      } catch {}
+    }
+
+    res.json(summary);
+  } catch (err) {
+    next(err);
+  }
+});
+
+care.put("/weights", async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const todayDate = today();
+    const b = z
+      .object({
+        date: date.default(() => today()),
+        weight_kg: z.number().min(15).max(400),
+        note: z.string().max(300).optional(),
+      })
+      .parse(req.body || {});
+    ensure(b.date <= todayDate, 400, "Future weight entries cannot be saved");
+
+    const now = new Date().toISOString();
+    const rounded = Math.round(b.weight_kg * 100) / 100;
+    const recordId = `${id}_${b.date}`;
+    await store.set(COLLECTIONS.CARE_WEIGHTS, recordId, {
+      id: recordId,
+      user_id: id,
+      date: b.date,
+      weight_kg: rounded,
+      note: String(b.note || "").trim(),
+      updated_by: req.user.id,
+      updated_role: req.user.role,
+      updated_at: now,
+    });
+
+    if (b.date === todayDate) {
+      const remId = `weight-reminder-${id}-${todayDate}`;
+      try {
+        const rem = await store.get(COLLECTIONS.NOTIFICATIONS, remId);
+        if (rem) {
+          const readBy = Array.isArray(rem.read_by) ? rem.read_by : [];
+          if (!readBy.includes(id)) {
+            await store.update(COLLECTIONS.NOTIFICATIONS, remId, {
+              read_by: [...readBy, id],
+            });
+          }
+        }
+      } catch {}
+    }
+
+    const raw = await store.whereEq(COLLECTIONS.CARE_WEIGHTS, "user_id", id);
+    res.json({ ok: true, ...summarizeWeights(raw, todayDate) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+care.post("/weights/remind", admin, async (req, res, next) => {
+  try {
+    const id = await client(req);
+    const clientUser = await store.get(COLLECTIONS.USERS, id);
+    const todayDate = today();
+    const created = await createNotification({
+      scope: "client",
+      target_user_id: id,
+      target_email: String(clientUser?.email || "").toLowerCase(),
+      type: "weight_reminder",
+      title: "Coach Reminder: Update Today's Weight",
+      message: `Hi ${clientUser?.name || "there"}, please log your weight for ${todayDate} on your overview page so your coach can review your daily chart.`,
+      created_by: req.user.id,
+    });
+    res.status(201).json({ ok: true, notification: created });
   } catch (err) {
     next(err);
   }

@@ -407,3 +407,39 @@ test("client nutrition chart stays hidden until admin clicks Check & Submit Repo
   assert.equal(ws.getRow(5).getCell(1).value, "EMPTY STOMACH");
   assert.equal(ws.getRow(6).getCell(2).value, "☐ Done");
 });
+
+test("daily weight tracking saves per-date weights, triggers reminder when unlogged, and clears when logged", async () => {
+  const todayIST = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+  const yestObj = new Date(todayIST + "T00:00:00Z");
+  yestObj.setUTCDate(yestObj.getUTCDate() - 1);
+  const yest = yestObj.toISOString().slice(0, 10);
+
+  // Client logs yesterday's weight first -> today is still unlogged so needs_reminder = true
+  const putYest = await call("/weights", "PUT", { date: yest, weight_kg: 70.5 }, "alice");
+  assert.equal(putYest.status, 200);
+  assert.equal(putYest.body.today_logged, false);
+  assert.equal(putYest.body.needs_reminder, true);
+
+  const beforeToday = await call("/weights", "GET", null, "alice");
+  assert.equal(beforeToday.status, 200);
+  assert.equal(beforeToday.body.needs_reminder, true);
+  assert.equal(beforeToday.body.latest_weight_kg, 70.5);
+
+  // Client logs today's weight -> reminder clears and delta is calculated
+  const putToday = await call("/weights", "PUT", { date: todayIST, weight_kg: 70.1 }, "alice");
+  assert.equal(putToday.status, 200);
+  assert.equal(putToday.body.today_logged, true);
+  assert.equal(putToday.body.today_weight_kg, 70.1);
+  assert.equal(putToday.body.delta_kg, -0.4);
+  assert.equal(putToday.body.needs_reminder, false);
+
+  // Admin inspects Alice's daily weights by user_id
+  const adminView = await call(`/weights?user_id=alice`, "GET", null, "coach");
+  assert.equal(adminView.status, 200);
+  assert.equal(adminView.body.entries.length, 2);
+  assert.equal(adminView.body.total_change_kg, -0.4);
+
+  // Admin sends manual reminder notification
+  const remindRes = await call(`/weights/remind?user_id=alice`, "POST", {}, "coach");
+  assert.equal(remindRes.status, 201);
+});
