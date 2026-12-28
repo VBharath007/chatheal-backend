@@ -27,6 +27,26 @@ const mediaUrl = z.string().refine((s) => {
     return false;
   }
 }, "Upload a local image or provide a valid HTTPS URL");
+const avatarUrl = z
+  .string()
+  .max(450000, "Avatar image is too large (please choose an image under 320 KB).")
+  .refine((s) => {
+    const val = String(s || "").trim();
+    if (!val) return true;
+    if (
+      val.startsWith("/api/uploads/") ||
+      val.startsWith("/images/") ||
+      /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(val)
+    ) {
+      return true;
+    }
+    try {
+      return new URL(val).protocol === "https:";
+    } catch {
+      return false;
+    }
+  }, "Upload a JPG, PNG, or WebP image, or provide a valid HTTPS/preset path");
+const genderOption = z.enum(["", "Male", "Female", "Other"]);
 const videoMediaUrl = z.string().refine((s) => {
   const val = String(s || "").trim();
   if (!val) return true;
@@ -99,11 +119,19 @@ export const schemas = {
     email: z.email().transform((s) => s.toLowerCase()),
     password: z.string().min(12).max(128),
     goal: z.coerce.number().int().min(800).max(6000).default(2000),
+    gender: genderOption.optional(),
+    avatar: avatarUrl.optional(),
   }),
-  profile: z.object({ name: z.string().min(2).max(100) }),
+  profile: z.object({
+    name: z.string().min(2).max(100),
+    avatar: avatarUrl.optional(),
+    gender: genderOption.optional(),
+  }),
   clientUpdate: z.object({
     goal: z.coerce.number().int().min(800).max(6000).optional(),
     active: z.coerce.number().int().min(0).max(1).optional(),
+    avatar: avatarUrl.optional(),
+    gender: genderOption.optional(),
   }),
   log: z.object({
     food_id: z.string(),

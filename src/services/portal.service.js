@@ -627,7 +627,8 @@ export const service = {
         logged_days: loggedDays,
         adherence_pct: adherencePct,
         trailing_7d_pct: trailing7dPct,
-        gender: String(assessment?.gender || ""),
+        avatar: String(c.avatar || ""),
+        gender: String(c.gender || assessment?.gender || ""),
         assessment,
         paid_package: paidInfo?.selected_package || "",
         paid_amount: Number(paidInfo?.amount || 0),
@@ -751,6 +752,8 @@ export const service = {
       goal: d.goal,
       active: 1,
       enrolled: 1,
+      gender: String(d.gender || ""),
+      avatar: String(d.avatar || ""),
     });
     return publicUser(created);
   },
@@ -1197,9 +1200,11 @@ export const service = {
           String(b.updated_at || "").localeCompare(String(a.updated_at || "")),
         )[0];
       const assessRow = assessMap.get(row.user_id) || matchingPub;
+      const usr = userMap.get(row.user_id);
       const parsed = parseJson(assessRow?.data);
-      const gender = String(parsed?.gender || "");
-      return { ...row, gender };
+      const gender = String(usr?.gender || parsed?.gender || "");
+      const avatar = String(usr?.avatar || "");
+      return { ...row, gender, avatar };
     });
   },
 

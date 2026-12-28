@@ -217,6 +217,42 @@ test("authenticated wellness workflow with isolation and booking collision prote
     ),
     false,
   );
+
+  // Dynamic client avatar and gender updates by admin & client self-profile
+  const adminClientsRes = await req("/clients", "GET", undefined, coachCookie);
+  assert.equal(adminClientsRes.status, 200);
+  const firstClient = adminClientsRes.body.find((c) => c.email === "client@test.com");
+  assert.ok(firstClient, "Expected client@test.com in admin clients list");
+
+  const sampleAvatarDataUrl =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const adminPatchRes = await req(
+    "/clients/" + firstClient.id,
+    "PATCH",
+    { gender: "Male", avatar: sampleAvatarDataUrl },
+    coachCookie,
+  );
+  assert.equal(adminPatchRes.status, 200);
+
+  const clientsAfterAdminPatch = await req("/clients", "GET", undefined, coachCookie);
+  const updatedClient = clientsAfterAdminPatch.body.find((c) => c.id === firstClient.id);
+  assert.equal(updatedClient.gender, "Male");
+  assert.equal(updatedClient.avatar, sampleAvatarDataUrl);
+
+  const profilePatchRes = await req(
+    "/profile",
+    "PATCH",
+    { name: "Bharath V", gender: "Male", avatar: "/images/avatar-bharath.jpg" },
+    clientCookie,
+  );
+  assert.equal(profilePatchRes.status, 200);
+  assert.equal(profilePatchRes.body.gender, "Male");
+  assert.equal(profilePatchRes.body.avatar, "/images/avatar-bharath.jpg");
+
+  const meAfterProfile = await req("/auth/me", "GET", undefined, clientCookie);
+  assert.equal(meAfterProfile.status, 200);
+  assert.equal(meAfterProfile.body.avatar, "/images/avatar-bharath.jpg");
+
   await req("/auth/logout", "POST", undefined, clientCookie);
   assert.equal(
     (await req("/auth/me", "GET", undefined, clientCookie)).status,

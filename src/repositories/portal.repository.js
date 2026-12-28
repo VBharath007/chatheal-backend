@@ -8,4 +8,6 @@ export const publicUser = (u) =>
     role: u.role,
     goal: u.goal,
     active: u.active,
+    avatar: String(u.avatar || ""),
+    gender: String(u.gender || ""),
   };

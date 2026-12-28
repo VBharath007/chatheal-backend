@@ -83,8 +83,11 @@ export const controller = {
     ),
   profile: async (req, res) => {
     const d = schemas.profile.parse(req.body);
-    await store.update(COLLECTIONS.USERS, req.user.id, { name: d.name });
-    res.json({ ...req.user, ...d });
+    const patch = { name: d.name };
+    if (d.avatar !== undefined) patch.avatar = d.avatar;
+    if (d.gender !== undefined) patch.gender = d.gender;
+    await store.update(COLLECTIONS.USERS, req.user.id, patch);
+    res.json({ ...req.user, ...patch });
   },
   getAssessment: async (req, res) =>
     res.json(await service.getAssessment(req.user, req.query.user_id)),
@@ -102,6 +105,8 @@ export const controller = {
       const patch = {};
       if (d.goal !== undefined) patch.goal = d.goal;
       if (d.active !== undefined) patch.active = d.active;
+      if (d.avatar !== undefined) patch.avatar = d.avatar;
+      if (d.gender !== undefined) patch.gender = d.gender;
       if (Object.keys(patch).length) {
         await store.update(COLLECTIONS.USERS, req.params.id, patch);
       }

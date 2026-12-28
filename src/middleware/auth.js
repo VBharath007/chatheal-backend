@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { COLLECTIONS, store } from "../database/firestore.js";
+import { COLLECTIONS, publicUser, store } from "../repositories/portal.repository.js";
 
 export const tokenHash = (token) =>
   createHash("sha256").update(String(token)).digest("hex");
@@ -40,14 +40,7 @@ export async function optionalSession(req) {
   if (!user || Number(user.active) !== 1) return null;
 
   return {
-    user: {
-      id: user.id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      goal: user.goal,
-      active: user.active,
-    },
+    user: publicUser(user),
     tokenHash: session.token || session.id,
   };
 }
