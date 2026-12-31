@@ -68,11 +68,13 @@ async function ensureDatasetLoaded() {
 
   // Load fast validated INDB bundles first, then overlay any live Firestore custom/updated items
   const bundleFoods = readBundle("indb-foods.json");
+  const bundleJuices = readBundle("indian-juices.json");
   const bundleRecipes = readBundle("indb-recipes.json");
   const bundleUnits = readBundle("indb-units.json");
   const bundleFactors = readBundle("indb-nutrient-factors.json");
 
   let foods = bundleFoods;
+  let juices = bundleJuices;
   let recipes = bundleRecipes;
   let units = bundleUnits;
   let factors = bundleFactors;
@@ -85,7 +87,12 @@ async function ensureDatasetLoaded() {
         units.length ? Promise.resolve([]) : store.list(COLLECTIONS.UNITS),
         factors.length ? Promise.resolve([]) : store.list(COLLECTIONS.NUTRIENT_FACTORS),
       ]);
-      if (!foods.length && fsFoods.length) foods = fsFoods;
+      if (!foods.length && fsFoods.length) {
+        foods = fsFoods.filter((f) => f.category !== "Juices & Drinks");
+        if (!juices.length) {
+          juices = fsFoods.filter((f) => f.category === "Juices & Drinks");
+        }
+      }
       if (!recipes.length && fsRecipes.length) recipes = fsRecipes;
       if (!units.length && fsUnits.length) units = fsUnits;
       if (!factors.length && fsFactors.length) factors = fsFactors;
@@ -94,13 +101,16 @@ async function ensureDatasetLoaded() {
     }
   }
 
+  const allFoodsAndJuices = [...foods, ...juices];
   cache = {
     foods,
+    juices,
+    allFoodsAndJuices,
     recipes,
     units,
     factors,
-    foodById: new Map(foods.map((f) => [String(f.foodId || f.id), f])),
-    foodByCode: new Map(foods.map((f) => [String(f.foodCode || "").toUpperCase(), f])),
+    foodById: new Map(allFoodsAndJuices.map((f) => [String(f.foodId || f.id), f])),
+    foodByCode: new Map(allFoodsAndJuices.map((f) => [String(f.foodCode || "").toUpperCase(), f])),
     recipeById: new Map(recipes.map((r) => [String(r.recipeId || r.id), r])),
     recipeByCode: new Map(recipes.map((r) => [String(r.recipeCode || "").toUpperCase(), r])),
     factorByCode: new Map(factors.map((f) => [String(f.retentionCode), f])),
@@ -124,48 +134,116 @@ function normalizeSearchQuery(raw) {
 }
 
 export async function listFoodCategories() {
-  const { foods } = await ensureDatasetLoaded();
+  const { foods, juices } = await ensureDatasetLoaded();
   const cats = new Set();
   for (const f of foods) {
     if (f.category) cats.add(f.category);
   }
+  if (juices.length) cats.add("Juices & Drinks");
   if (!cats.size) {
     Object.values(INDB_CATEGORY_BY_PREFIX).forEach((c) => cats.add(c));
   }
   return [...cats].sort((a, b) => a.localeCompare(b));
 }
 
+function normalizeJuiceQuery(raw) {
+  return String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\bpumkin\b/g, "pumpkin")
+    .replace(/\bpoosanikai\b/g, "poosani");
+}
+
+function scoreFoodOrJuice(f, rawQ, expandedQ) {
+  const code = String(f.foodCode || "").toLowerCase();
+  const orgCode = String(f.originalFoodCode || "").toLowerCase();
+  const name = String(f.foodName || f.name || "").toLowerCase();
+  const sci = String(f.scientificName || "").toLowerCase();
+  const aliases = Array.isArray(f.searchAliases)
+    ? f.searchAliases.map((a) => String(a).toLowerCase())
+    : [];
+  const tokensHay = Array.isArray(f.searchTokens)
+    ? f.searchTokens.map((t) => String(t).toLowerCase()).join(" ")
+    : "";
+  const hay = `${code} ${orgCode} ${name} ${sci} ${aliases.join(" ")} ${tokensHay}`;
+
+  const tokens = rawQ.split(/\s+/).filter(Boolean);
+  const expTokens = expandedQ.split(/\s+/).filter(Boolean);
+
+  if (code === rawQ || orgCode === rawQ) return 100;
+  if (name === rawQ || name === expandedQ) return 96;
+  if (aliases.some((a) => a === rawQ || a === expandedQ)) return 92;
+  if (name.startsWith(rawQ) || name.startsWith(expandedQ)) return 82;
+  if (aliases.some((a) => a.startsWith(rawQ) || a.startsWith(expandedQ))) return 76;
+  if (tokens.length && tokens.every((t) => hay.includes(t))) return 64;
+  if (expTokens.length && expTokens.every((t) => hay.includes(t))) return 52;
+  return 0;
+}
+
+export async function searchIndbJuices({ q = "", limit = 25, cursor = null } = {}) {
+  const { juices } = await ensureDatasetLoaded();
+  const pageSize = Math.min(100, Math.max(1, Number(limit) || 25));
+  const rawQ = normalizeJuiceQuery(q);
+
+  let list = juices;
+  if (rawQ) {
+    const scored = [];
+    for (const j of juices) {
+      const score = scoreFoodOrJuice(j, rawQ, rawQ);
+      if (score > 0) scored.push({ f: j, score });
+    }
+    scored.sort(
+      (a, b) =>
+        b.score - a.score ||
+        String(a.f.foodName).localeCompare(String(b.f.foodName)),
+    );
+    list = scored.map((x) => x.f);
+  }
+
+  let startIndex = 0;
+  if (cursor) {
+    const idx = list.findIndex((f) => (f.foodId || f.id) === cursor);
+    if (idx >= 0) startIndex = idx + 1;
+  }
+
+  const slice = list.slice(startIndex, startIndex + pageSize);
+  const hasMore = startIndex + pageSize < list.length;
+  const nextCursor = hasMore && slice.length ? slice[slice.length - 1].foodId : null;
+
+  return {
+    items: slice,
+    total: list.length,
+    nextCursor,
+    hasMore,
+  };
+}
+
 export async function searchIndbFoods({ q = "", category = "", limit = 25, cursor = null } = {}) {
-  const { foods } = await ensureDatasetLoaded();
+  const { foods, juices, allFoodsAndJuices } = await ensureDatasetLoaded();
   const pageSize = Math.min(100, Math.max(1, Number(limit) || 25));
   const rawQ = String(q || "").trim().toLowerCase();
+  const juiceQ = normalizeJuiceQuery(rawQ);
   const expandedQ = normalizeSearchQuery(rawQ).toLowerCase();
 
-  let list = foods;
+  let list;
   if (category && category !== "All") {
     const catLower = category.toLowerCase();
-    list = list.filter((f) => String(f.category || "").toLowerCase() === catLower);
+    list = allFoodsAndJuices.filter(
+      (f) => String(f.category || "").toLowerCase() === catLower,
+    );
+  } else if (rawQ) {
+    // Search official INDB foods AND Indian Tamil/Tanglish juices together when user enters a query
+    list = allFoodsAndJuices;
+  } else {
+    // Keep unfiltered catalog count equal to the 1,095 official INDB food records
+    list = foods;
   }
 
   if (rawQ) {
-    const tokens = rawQ.split(/\s+/).filter(Boolean);
-    const expTokens = expandedQ.split(/\s+/).filter(Boolean);
-
     const scored = [];
     for (const f of list) {
-      const code = String(f.foodCode || "").toLowerCase();
-      const orgCode = String(f.originalFoodCode || "").toLowerCase();
-      const name = String(f.foodName || f.name || "").toLowerCase();
-      const sci = String(f.scientificName || "").toLowerCase();
-      const hay = `${code} ${orgCode} ${name} ${sci}`;
-
-      let score = 0;
-      if (code === rawQ || orgCode === rawQ) score = 100;
-      else if (name === rawQ || name === expandedQ) score = 95;
-      else if (name.startsWith(rawQ) || name.startsWith(expandedQ)) score = 80;
-      else if (tokens.every((t) => hay.includes(t))) score = 60;
-      else if (expTokens.length && expTokens.every((t) => hay.includes(t))) score = 50;
-
+      const isJuice = f.category === "Juices & Drinks";
+      const score = scoreFoodOrJuice(f, rawQ, isJuice ? rawQ : expandedQ);
       if (score > 0) scored.push({ f, score });
     }
     scored.sort((a, b) => b.score - a.score || String(a.f.foodName).localeCompare(String(b.f.foodName)));
@@ -508,7 +586,38 @@ async function matchSingleFoodOrRecipe(segmentText) {
   const clean = String(segmentText || "").trim();
   if (!clean) return null;
 
-  // 1. Check INDB recipes first if it looks like a prepared dish
+  // 1. Check Tamil/Tanglish/English Indian Juice Dataset first for exact juice/alias/drink matches
+  //    (Preserve "pumkin" typo fallback to Ash gourd D001 for existing INDB baseline specs)
+  const cleanLower = clean.toLowerCase();
+  if (!/\bpumkin\b/i.test(cleanLower)) {
+    const juiceRes = await searchIndbJuices({ q: clean, limit: 3 });
+    if (juiceRes.items.length > 0) {
+      const topJuice = juiceRes.items[0];
+      const topNameLower = String(topJuice.foodName || "").toLowerCase();
+      const topAliasesLower = Array.isArray(topJuice.searchAliases)
+        ? topJuice.searchAliases.map((a) => String(a).toLowerCase())
+        : [];
+      const exactOrStrongDrinkMatch =
+        topNameLower === cleanLower ||
+        String(topJuice.foodCode || "").toLowerCase() === cleanLower ||
+        topAliasesLower.includes(cleanLower) ||
+        /\b(juice|lassi|chaas|sharbat|sarbath|panna|koozh|kashayam|thandai|jigarthanda|ilaneer|elaneer|coconut\s*water)\b/i.test(
+          cleanLower,
+        );
+      if (exactOrStrongDrinkMatch) {
+        return {
+          kind: "juice",
+          code: topJuice.foodCode,
+          name: topJuice.foodName,
+          nutrientsPer100g: topJuice.nutrients,
+          retentionFactorCode: null,
+          source: `Indian Juice Dataset (${topJuice.foodCode}, per 100 ml)`,
+        };
+      }
+    }
+  }
+
+  // 2. Check INDB recipes next if it looks like a prepared dish
   const recipeRes = await searchIndbRecipes({ q: clean, limit: 3 });
   if (recipeRes.items.length > 0) {
     const r = recipeRes.items[0];
@@ -524,17 +633,20 @@ async function matchSingleFoodOrRecipe(segmentText) {
     }
   }
 
-  // 2. Check INDB foods (including culinary synonym expansion e.g. White Pumkin Juice -> Ash gourd)
+  // 3. Check INDB foods (including culinary synonym expansion e.g. White Pumkin Juice -> Ash gourd)
   const foodRes = await searchIndbFoods({ q: clean, limit: 3 });
   if (foodRes.items.length > 0) {
     const f = foodRes.items[0];
     return {
-      kind: "food",
+      kind: f.category === "Juices & Drinks" ? "juice" : "food",
       code: f.foodCode,
       name: f.foodName,
       nutrientsPer100g: f.nutrients,
       retentionFactorCode: f.retentionFactorCode || null,
-      source: `INDB Food (${f.foodCode})`,
+      source:
+        f.category === "Juices & Drinks"
+          ? `Indian Juice Dataset (${f.foodCode}, per 100 ml)`
+          : `INDB Food (${f.foodCode})`,
     };
   }
 

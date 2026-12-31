@@ -175,6 +175,13 @@ async function main() {
     JSON.stringify(parsed.nutrientFactors),
     "utf8",
   );
+  if (Array.isArray(parsed.juices) && parsed.juices.length > 0) {
+    writeFileSync(
+      path.join(DATA_DIR, "indian-juices.json"),
+      JSON.stringify(parsed.juices),
+      "utf8",
+    );
+  }
   console.log(`[INDB Importer] Exported validated JSON bundles to ${DATA_DIR}`);
 
   if (EXPORT_ONLY || DRY_RUN) {
@@ -192,7 +199,11 @@ async function main() {
   }
 
   console.log("[INDB Importer] Importing into live Firestore (preserving existing non-INDB docs)...");
-  const foodsRes = await batchWriteCollection(COLLECTIONS.FOODS, parsed.foods, "foodId");
+  const foodsRes = await batchWriteCollection(
+    COLLECTIONS.FOODS,
+    [...parsed.foods, ...(parsed.juices || [])],
+    "foodId",
+  );
   const recipesRes = await batchWriteCollection("recipes", parsed.recipes, "recipeId");
   const unitsRes = await batchWriteCollection("units", parsed.units, "unitId");
   const factorsRes = await batchWriteCollection("nutrient_factors", parsed.nutrientFactors, "factorId");

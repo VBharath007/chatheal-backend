@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ExcelJS from "exceljs";
@@ -512,7 +513,7 @@ async function parseUnits(filePath) {
 }
 
 const LIQUID_BEVERAGE_PATTERN =
-  /\b(water|juice|milk|buttermilk|lassi|tea|coffee|chai|oil|ghee|vinegar|broth|soup|rasam|sambar|sharbat|smoothie|shake|drink|kanji|decoction|kashayam)\b/i;
+  /\b(water|juice|milk|buttermilk|lassi|tea|coffee|chai|oil|ghee|vinegar|broth|soup|rasam|sambar|sharbat|sarbath|smoothie|shake|drink|kanji|decoction|kashayam|panna|chaas|koozh|paanagam|panakam|thandai|jigarthanda|elaneer|ilaneer|poosani|nellikkai|karumbu|soda|lemonade|malt)\b/i;
 const OIL_LIQUID_PATTERN = /\b(oil|ghee|butter)\b/i;
 
 const COMMON_PIECE_WEIGHTS = [
@@ -554,7 +555,9 @@ export function convertIngredientToGrams(
   if (!Number.isFinite(qty) || qty <= 0) return null;
   const u = normalizeUnitAbbr(unit);
   const rawU = cleanStr(unit).toLowerCase();
-  const cat = cleanStr(foodCode)[0]?.toUpperCase() || "";
+  const fcStr = cleanStr(foodCode).toUpperCase();
+  const isJuiceCode = /^J\d+$/i.test(fcStr);
+  const cat = fcStr[0] || "";
   const fname = cleanStr(foodName).toLowerCase();
   const textToInspect = `${fname} ${cleanStr(mealContext).toLowerCase()}`.trim();
 
@@ -575,8 +578,9 @@ export function convertIngredientToGrams(
     }
   }
 
-  // Exact INDB.do category conversion rules
+  // Exact INDB.do category conversion rules (prepared drinks J001+ use aqueous liquid measures)
   if (u === "tsp") {
+    if (isJuiceCode) return { grams: qty * 5, source: "Indian Juice Dataset liquid tsp=5ml" };
     if (["G", "H", "B", "U", "D", "V"].includes(cat)) return { grams: qty * 2, source: `INDB.do category ${cat} tsp=2g` };
     if (cat === "A") return { grams: qty * 2.5, source: "INDB.do category A tsp=2.5g" };
     if (["M", "L", "K", "E"].includes(cat)) return { grams: qty * 5, source: `INDB.do category ${cat} tsp=5g` };
@@ -587,6 +591,7 @@ export function convertIngredientToGrams(
   }
 
   if (u === "tbsp") {
+    if (isJuiceCode) return { grams: qty * 15, source: "Indian Juice Dataset liquid tbsp=15ml" };
     if (["D", "G", "H", "B", "U", "A"].includes(cat)) return { grams: qty * 7, source: `INDB.do category ${cat} tbsp=7g` };
     if (cat === "F") return { grams: qty * 40, source: "INDB.do category F (tubers) tbsp=40g" };
     if (cat === "T") return { grams: qty * 13.5, source: "INDB.do category T (oils/ghee) tbsp=13.5g" };
@@ -599,12 +604,16 @@ export function convertIngredientToGrams(
   }
 
   if (u === "cup" || rawU === "c") {
+    if (isJuiceCode) return { grams: qty * 240, source: "Indian Juice Dataset cup=240ml" };
     if (cat === "I") return { grams: qty * 200, source: "INDB.do category I (sugar) cup=200g" };
     if (["L", "K", "E", "V"].includes(cat)) return { grams: qty * 240, source: `INDB.do category ${cat} cup=240g` };
     return { grams: qty * 240, source: "INDB.do cup=240g" };
   }
 
   if (u === "ml") {
+    if (isJuiceCode) {
+      return { grams: qty, source: "Indian Juice Dataset (per 100 ml prepared drink)" };
+    }
     if (["G", "H", "I", "V", "X", "L", "T", "K", "E"].includes(cat)) {
       return { grams: qty, source: `INDB.do liquid ml=1g (${cat})` };
     }
@@ -622,6 +631,9 @@ export function convertIngredientToGrams(
   }
 
   if (u === "liter") {
+    if (isJuiceCode) {
+      return { grams: qty * 1000, source: "Indian Juice Dataset (1 liter = 1000 ml)" };
+    }
     if (["K", "E", "L", "V"].includes(cat)) {
       return { grams: qty * 1000, source: `SI liquid liter=1000g (${cat})` };
     }
@@ -714,13 +726,176 @@ function divideNutrition(nutrientsMap, divisor) {
   return out;
 }
 
+function splitJuiceAliases(raw) {
+  return [
+    ...new Set(
+      String(raw || "")
+        .split(/[;,]/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+function buildUnicodeSearchTokens(...parts) {
+  const raw = parts
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}\s]/gu, " ");
+  return [...new Set(raw.split(/\s+/).filter((t) => t.length >= 2))].slice(0, 60);
+}
+
+/**
+ * Parse the Tamil + Tanglish Indian juice spreadsheets:
+ * - indian_juice_dataset_tamil_tanglish_with_nutrition.xlsx (approximate values per 100 ml prepared drink)
+ * - indian_juice_dataset_tamil_tanglish_autocomplete.xlsx (search aliases)
+ */
+export async function parseJuiceDatasets(indbDir = DEFAULT_INDB_DIR) {
+  const nutritionFile = path.join(
+    indbDir,
+    "indian_juice_dataset_tamil_tanglish_with_nutrition.xlsx",
+  );
+  const autoFile = path.join(
+    indbDir,
+    "indian_juice_dataset_tamil_tanglish_autocomplete.xlsx",
+  );
+
+  const byKey = new Map();
+  const orderedKeys = [];
+  const now = new Date().toISOString();
+
+  const upsertRow = (rawName, rawAliases, nutrition = null) => {
+    const name = cleanStr(rawName);
+    if (!name) return;
+    const key = name.toLowerCase();
+    const aliases = splitJuiceAliases(rawAliases);
+    if (!byKey.has(key)) {
+      orderedKeys.push(key);
+      byKey.set(key, {
+        name,
+        aliasSet: new Set(aliases),
+        nutrition,
+      });
+    } else {
+      const existing = byKey.get(key);
+      aliases.forEach((a) => existing.aliasSet.add(a));
+      if (nutrition) existing.nutrition = nutrition;
+    }
+  };
+
+  if (existsSync(nutritionFile)) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(nutritionFile);
+    const ws = wb.worksheets[0];
+    const h = readHeaderMap(ws);
+    const get = (row, colName) => {
+      const col = h.get(colName);
+      return col ? unwrapCell(row.getCell(col)) : null;
+    };
+    const toNum = (v) => {
+      if (v === null || v === undefined || v === "") return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+
+    for (let r = 2; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      const name = get(row, "juice_name");
+      if (!name) continue;
+      const aliases = get(row, "search_aliases") || "";
+      upsertRow(name, aliases, {
+        calories: toNum(get(row, "calories_kcal_per_100ml")),
+        protein: toNum(get(row, "protein_g_per_100ml")),
+        carbs: toNum(get(row, "carbs_g_per_100ml")),
+        fat: toNum(get(row, "fat_g_per_100ml")),
+        fiber: toNum(get(row, "fiber_g_per_100ml")),
+      });
+    }
+  }
+
+  if (existsSync(autoFile)) {
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(autoFile);
+    const ws = wb.worksheets[0];
+    const h = readHeaderMap(ws);
+    const get = (row, colName) => {
+      const col = h.get(colName);
+      return col ? unwrapCell(row.getCell(col)) : null;
+    };
+
+    for (let r = 2; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      const name = get(row, "juice_name");
+      if (!name) continue;
+      const aliases = get(row, "search_aliases") || "";
+      upsertRow(name, aliases, null);
+    }
+  }
+
+  const juices = [];
+  orderedKeys.forEach((key, idx) => {
+    const entry = byKey.get(key);
+    const codeNum = String(idx + 1).padStart(3, "0");
+    const foodCode = `J${codeNum}`;
+    const foodId = `juice_${codeNum}`;
+    const aliases = [...entry.aliasSet];
+
+    const nutrients = {};
+    for (const nk of INDB_NUTRIENT_KEYS) {
+      nutrients[nk] = null;
+    }
+    if (entry.nutrition) {
+      nutrients.energy_kcal = entry.nutrition.calories;
+      nutrients.protein_g = entry.nutrition.protein;
+      nutrients.carb_g = entry.nutrition.carbs;
+      nutrients.fat_g = entry.nutrition.fat;
+      nutrients.fibre_g = entry.nutrition.fiber;
+    }
+
+    juices.push({
+      id: foodId,
+      foodId,
+      foodCode,
+      originalFoodCode: foodCode,
+      foodName: entry.name,
+      name: entry.name,
+      category: "Juices & Drinks",
+      subCategory: "Indian Juice & Wellness Drinks",
+      scientificName: null,
+      referenceBasis: "per 100ml",
+      searchAliases: aliases,
+      searchTokens: buildUnicodeSearchTokens(foodCode, entry.name, ...aliases),
+      nutrients,
+      nutrientUnits: INDB_NUTRIENT_UNITS,
+      retentionFactorCode: null,
+      calories: nutrients.energy_kcal,
+      protein: nutrients.protein_g,
+      carbs: nutrients.carb_g,
+      fat: nutrients.fat_g,
+      fiber: nutrients.fibre_g,
+      source: {
+        dataset: "INDIAN_JUICE_DATASET",
+        primary: "indian_juice_dataset_tamil_tanglish_with_nutrition",
+        file: "indian_juice_dataset_tamil_tanglish_with_nutrition.xlsx",
+        note: "Approximate values per 100 ml prepared drink (verify clinic recipes if modified)",
+      },
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  return juices;
+}
+
 export async function parseAllIndbDatasets(indbDir = DEFAULT_INDB_DIR) {
-  const [ninFoods, ukFoods, usFoods, factors, units] = await Promise.all([
+  const [ninFoods, ukFoods, usFoods, factors, units, juices] = await Promise.all([
     parseFctSheet(path.join(indbDir, "NIN_fct.xlsx"), "ifct"),
     parseFctSheet(path.join(indbDir, "UK_fct.xlsx"), "ukfct"),
     parseFctSheet(path.join(indbDir, "US_fct.xlsx"), "usda"),
     parseNutrientFactors(path.join(indbDir, "USDA_nrf.xlsx")),
     parseUnits(path.join(indbDir, "Units.xlsx")),
+    parseJuiceDatasets(indbDir),
   ]);
 
   // Merge FCT tables without duplicate foodCode (priority: NIN > UK > US)
@@ -899,6 +1074,7 @@ export async function parseAllIndbDatasets(indbDir = DEFAULT_INDB_DIR) {
 
   return {
     foods,
+    juices,
     recipes,
     units,
     nutrientFactors: factors,
@@ -907,6 +1083,7 @@ export async function parseAllIndbDatasets(indbDir = DEFAULT_INDB_DIR) {
       ukCount: ukFoods.length,
       usCount: usFoods.length,
       totalFoods: foods.length,
+      totalJuices: juices.length,
       duplicateFoodCodes,
       totalRecipes: recipes.length,
       totalUnits: units.length,

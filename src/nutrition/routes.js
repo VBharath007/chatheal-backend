@@ -12,6 +12,7 @@ import {
   listFoodCategories,
   resolveMealTextNutrition,
   searchIndbFoods,
+  searchIndbJuices,
   searchIndbRecipes,
 } from "./nutritionEngine.js";
 
@@ -33,6 +34,18 @@ nutritionRoutes.get("/foods", async (req, res, next) => {
     const limit = Number(req.query.limit || 25);
     const cursor = req.query.cursor ? String(req.query.cursor) : null;
     const result = await searchIndbFoods({ q, category, limit, cursor });
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+nutritionRoutes.get("/juices", async (req, res, next) => {
+  try {
+    const q = String(req.query.q || "").slice(0, 120);
+    const limit = Number(req.query.limit || 25);
+    const cursor = req.query.cursor ? String(req.query.cursor) : null;
+    const result = await searchIndbJuices({ q, limit, cursor });
     res.json(result);
   } catch (err) {
     next(err);

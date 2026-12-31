@@ -292,3 +292,56 @@ test("12. End-to-end User Website & Admin Panel meal flow (White Pumkin Juice 50
   assert.equal(calcRes.status, 200);
   assert.ok(Math.abs(calcRes.body.nutrients.energy_kcal - 87.235) < 0.01);
 });
+
+test("13. Tamil/Tanglish Indian juice dataset autocomplete & nutrition calculation per 100 ml", async () => {
+  const allJuicesRes = await reqJson("/nutrition/juices?limit=100", "GET", undefined, "alice");
+  assert.equal(allJuicesRes.status, 200);
+  assert.equal(allJuicesRes.body.total, 254);
+
+  // Tamil script search (இளநீர் -> Elaneer Juice / Tender Coconut Water)
+  const tamilRes = await reqJson(
+    `/nutrition/juices?q=${encodeURIComponent("இளநீர்")}&limit=5`,
+    "GET",
+    undefined,
+    "alice",
+  );
+  assert.equal(tamilRes.status, 200);
+  assert.ok(
+    tamilRes.body.items.some(
+      (i) => i.foodName === "Elaneer Juice" || i.foodName === "Tender Coconut Water",
+    ),
+  );
+
+  // Tanglish search (vellai poosani -> Ash Gourd Juice)
+  const tanglishRes = await reqJson(
+    "/nutrition/foods?q=vellai%20poosani&limit=5",
+    "GET",
+    undefined,
+    "alice",
+  );
+  assert.equal(tanglishRes.status, 200);
+  assert.ok(tanglishRes.body.items.some((i) => i.foodName === "Ash Gourd Juice"));
+
+  // Per 100 ml scaling for Aam Panna (J001: 48 kcal/100ml) -> 200 ml = 96 kcal
+  const aamRes = await reqJson(
+    "/nutrition/resolve-meal",
+    "POST",
+    { foodText: "Aam Panna", quantity: 200, unit: "ml" },
+    "alice",
+  );
+  assert.equal(aamRes.status, 200);
+  assert.equal(aamRes.body.matched, true);
+  assert.equal(aamRes.body.nutrition.calories, 96);
+
+  // Tamil query resolution directly via resolve-meal
+  const ilaneerRes = await reqJson(
+    "/nutrition/resolve-meal",
+    "POST",
+    { foodText: "இளநீர்", quantity: 400, unit: "ml" },
+    "alice",
+  );
+  assert.equal(ilaneerRes.status, 200);
+  assert.equal(ilaneerRes.body.matched, true);
+  // Tender Coconut Water: 19 kcal/100ml * 400ml = 76 kcal
+  assert.equal(ilaneerRes.body.nutrition.calories, 76);
+});
