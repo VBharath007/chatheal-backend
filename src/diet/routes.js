@@ -1072,6 +1072,88 @@ diet.put('/report', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+diet.put('/report/photo', async (req, res, next) => {
+  try {
+    ensure(req.user.role === 'client', 403, 'Client access required');
+    const b = z.object({
+      date,
+      plan_id: z.string().min(1).max(100),
+      entry_id: z.string().min(1).max(100).optional(),
+      extra_index: z.number().int().min(0).max(29).optional(),
+      image: imageStr.nullable(),
+    }).refine(
+      x => Boolean(x.entry_id) !== (x.extra_index !== undefined),
+      'Specify either entry_id or extra_index',
+    ).parse(req.body);
+
+    ensure(b.date <= todayIST(), 400, 'Future reports cannot be updated');
+    const p = await visiblePlan(req.user, b.date);
+    ensure(p && p.id === b.plan_id, 403, 'No assigned plan for this date');
+
+    const reportId = `${p.id}_${req.user.id}_${b.date}`;
+    const existing = await store.get(COLLECTIONS.DIET_REPORTS, reportId);
+    ensure(existing, 404, 'Submit or save a report first before updating meal photos');
+
+    const entries = parseJson(existing.entries, []);
+    const extras = parseJson(existing.extras, []);
+    let found = false;
+
+    if (b.entry_id) {
+      for (let i = 0; i < entries.length; i++) {
+        if (entries[i].id === b.entry_id) {
+          const nextEntry = { ...entries[i] };
+          if (b.image) nextEntry.image = b.image;
+          else delete nextEntry.image;
+          entries[i] = nextEntry;
+          found = true;
+          break;
+        }
+      }
+    } else if (b.extra_index !== undefined && extras[b.extra_index]) {
+      const nextExtra = { ...extras[b.extra_index] };
+      if (b.image) nextExtra.image = b.image;
+      else delete nextExtra.image;
+      extras[b.extra_index] = nextExtra;
+      found = true;
+    }
+
+    ensure(found, 404, 'Meal entry not found in report');
+
+    const now = new Date().toISOString();
+    await store.set(COLLECTIONS.DIET_REPORTS, reportId, {
+      ...existing,
+      entries,
+      extras,
+      updated_at: now,
+    });
+
+    const chartKey = `${req.user.id}_${b.date}`;
+    const existingChart = await store.get(COLLECTIONS.CARE_CHARTS, chartKey);
+    if (existingChart && b.entry_id) {
+      const chartObj = parseJson(existingChart.data, {});
+      if (Array.isArray(chartObj?.rows)) {
+        let chartChanged = false;
+        chartObj.rows = chartObj.rows.map((r) => {
+          if (r.id === b.entry_id) {
+            chartChanged = true;
+            return { ...r, image: b.image || null };
+          }
+          return r;
+        });
+        if (chartChanged) {
+          await store.set(COLLECTIONS.CARE_CHARTS, chartKey, {
+            ...existingChart,
+            data: JSON.stringify(chartObj),
+            updated_at: now,
+          });
+        }
+      }
+    }
+
+    res.json({ ok: true, updated_at: now, image: b.image || null });
+  } catch (err) { next(err); }
+});
+
 const foodScanImage = z.string()
   .min(1)
   .max(5_500_000)
