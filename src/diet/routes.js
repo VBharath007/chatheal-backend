@@ -260,16 +260,18 @@ diet.get('/members', admin, async (req, res, next) => {
   try {
     await syncAllUnassignedDietMembers();
     const today = todayIST();
-    const [users, members, careProfiles, pubAssessments, allRecipients, allPlans] = await Promise.all([
+    const [users, members, careProfiles, healthAssessments, pubAssessments, allRecipients, allPlans] = await Promise.all([
       store.list(COLLECTIONS.USERS),
       store.list(COLLECTIONS.DIET_MEMBERS),
       store.list(COLLECTIONS.CARE_PROFILES),
+      store.list(COLLECTIONS.HEALTH_ASSESSMENTS),
       store.list(COLLECTIONS.PUBLIC_ASSESSMENTS),
       store.list(COLLECTIONS.DIET_RECIPIENTS),
       store.list(COLLECTIONS.DIET_PLANS),
     ]);
     const memMap = new Map(members.map(m => [m.user_id, m.category_id]));
     const profileMap = new Map(careProfiles.map(cp => [cp.user_id, cp]));
+    const healthMap = new Map(healthAssessments.map(ha => [ha.id, ha]));
     const planMap = new Map(allPlans.map(p => [p.id, p]));
 
     res.json(
@@ -278,18 +280,22 @@ diet.get('/members', admin, async (req, res, next) => {
         .map(u => {
           const cp = profileMap.get(u.id);
           const cpData = parseJson(cp?.data, {});
+          const haData = parseJson(healthMap.get(u.id)?.data, {});
+          const emailLower = String(u.email || '').trim().toLowerCase();
+          const pub = pubAssessments
+            .filter(pa => pa.linked_user_id === u.id || String(pa.email || '').trim().toLowerCase() === emailLower)
+            .sort((a, b) => String(b.paid_at || b.created_at || '').localeCompare(String(a.paid_at || a.created_at || '')))[0];
           let joined = cpData?.joined || null;
           if (!joined) {
-            const emailLower = String(u.email || '').trim().toLowerCase();
-            const pub = pubAssessments
-              .filter(pa => pa.linked_user_id === u.id || String(pa.email || '').trim().toLowerCase() === emailLower)
-              .sort((a, b) => String(b.paid_at || b.created_at || '').localeCompare(String(a.paid_at || a.created_at || '')))[0];
             const rawDate = pub?.paid_at || pub?.created_at || '';
             if (rawDate && /^\d{4}-\d{2}-\d{2}/.test(rawDate)) {
               joined = rawDate.slice(0, 10);
             }
           }
           const currentWeek = joined ? (weekNumber(joined, today) || 1) : 1;
+          const pubData = parseJson(pub?.data, {});
+          const gender = String(u.gender || haData?.gender || pubData?.gender || pub?.gender || '');
+          const avatar = String(u.avatar || '');
           const assignedPlans = allRecipients
             .filter(r => r.user_id === u.id)
             .map(r => planMap.get(r.plan_id))
@@ -306,6 +312,8 @@ diet.get('/members', admin, async (req, res, next) => {
             name: u.name,
             email: u.email,
             active: u.active,
+            avatar,
+            gender,
             category_id: memMap.get(u.id) || null,
             joined,
             current_week: currentWeek,
