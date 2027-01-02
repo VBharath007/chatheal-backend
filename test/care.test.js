@@ -398,9 +398,12 @@ test("client nutrition chart stays hidden until admin clicks Check & Submit Repo
     headers: { cookie: cookies.alice },
   });
   assert.equal(xlsxRes.status, 200);
+  const cd = xlsxRes.headers.get("content-disposition") || "";
+  assert.match(cd, /alice_W\d+\.xlsx/i);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(Buffer.from(await xlsxRes.arrayBuffer()));
   const ws = wb.worksheets[0];
+  assert.match(String(ws.getRow(1).getCell(1).value), /alice/i);
   assert.equal(ws.pageSetup.orientation, "landscape");
   assert.equal(ws.getRow(4).getCell(1).value, "Meal / Routine");
   assert.ok(String(ws.getRow(4).getCell(2).value).includes("Monday"));

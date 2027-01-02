@@ -575,9 +575,14 @@ async function canReadPlan(user, plan) {
   return recs.some(r => r.plan_id === plan.id);
 }
 
-async function buildPrintableWeeklyPlanWorkbook(p, items) {
+async function buildPrintableWeeklyPlanWorkbook(p, items, opts = {}) {
+  const clientName = String(opts.clientName || '').trim();
+  const weekNum = opts.weekNumber ?? p.program_week ?? null;
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet((p.title ? String(p.title) : 'Weekly Diet Chart').slice(0, 28), {
+  const baseTab = clientName
+    ? `${clientName.slice(0, 18)} W${weekNum || 1}`
+    : (p.title ? String(p.title) : 'Weekly Diet Chart');
+  const ws = wb.addWorksheet(baseTab.replace(/[\\/?*\[\]:]/g, '').slice(0, 28) || 'Weekly Diet Chart', {
     pageSetup: {
       paperSize: 9,
       orientation: 'landscape',
@@ -618,7 +623,11 @@ async function buildPrintableWeeklyPlanWorkbook(p, items) {
   };
 
   // Title banner
-  ws.addRow(['ChatHeal · Weekly Diet & Habit Checklist Chart']);
+  ws.addRow([
+    clientName
+      ? `ChatHeal · ${clientName} · Week ${weekNum || 1} Diet & Habit Checklist`
+      : 'ChatHeal · Weekly Diet & Habit Checklist Chart',
+  ]);
   ws.mergeCells(1, 1, 1, totalCols);
   const r1 = ws.getRow(1);
   r1.height = 28;
@@ -626,10 +635,20 @@ async function buildPrintableWeeklyPlanWorkbook(p, items) {
   r1.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C3A' } };
   r1.getCell(1).alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
 
-  // Subtitle banner
-  const weekTag = p.program_week ? `Week ${p.program_week} · ` : '';
-  const rangeTag = p.week ? `${p.week} to ${addDays(p.week, 6)}` : '';
-  ws.addRow([`${weekTag}${p.title || 'Weekly Diet Plan'}${p.category_name ? ` · ${p.category_name}` : ''}${rangeTag ? ` · ${rangeTag}` : ''}`]);
+  // Subtitle banner (avoid duplicating Week X or category name if already inside title)
+  const rawTitle = String(p.title || 'Weekly Diet Plan').trim();
+  const parts = [];
+  if (weekNum && !new RegExp(`\\bweek\\s*${weekNum}\\b`, 'i').test(rawTitle)) {
+    parts.push(`Week ${weekNum}`);
+  }
+  parts.push(rawTitle);
+  if (p.category_name && !rawTitle.toLowerCase().includes(String(p.category_name).toLowerCase())) {
+    parts.push(p.category_name);
+  }
+  if (p.week) {
+    parts.push(`${p.week} to ${addDays(p.week, 6)}`);
+  }
+  ws.addRow([parts.join(' · ')]);
   ws.mergeCells(2, 1, 2, totalCols);
   const r2 = ws.getRow(2);
   r2.height = 22;
@@ -754,17 +773,50 @@ diet.get('/plans/:id/source.xlsx', async (req, res, next) => {
   try {
     const p = await store.get(COLLECTIONS.DIET_PLANS, req.params.id);
     ensure(await canReadPlan(req.user, p), 404, 'Plan not found');
-    const rawName = (p.source_file_name || `${p.title || 'diet-plan'}.xlsx`).replace(/[^a-zA-Z0-9._-]/g, '_');
-    const fileName = (rawName.toLowerCase().endsWith('.xlsx') ? rawName : `${rawName}.xlsx`).replace(/(\.xlsx)+$/i, '.xlsx');
+
+    const targetUserId =
+      req.user.role === 'admin'
+        ? String(req.query.user_id || '').trim()
+        : req.user.id;
+    const targetUser =
+      targetUserId === req.user.id
+        ? req.user
+        : targetUserId
+          ? await store.get(COLLECTIONS.USERS, targetUserId)
+          : null;
+
+    let computedWeek = p.program_week ? Number(p.program_week) : null;
+    if (!computedWeek && targetUser?.id) {
+      const cp = await store.get(COLLECTIONS.CARE_PROFILES, targetUser.id);
+      const joined = parseJson(cp?.data, {})?.joined || null;
+      if (joined && p.week && p.week >= joined) {
+        computedWeek = Math.floor((Date.parse(p.week) - Date.parse(joined)) / 604800000) + 1;
+      }
+    }
+    const queryWeek = Number(req.query.week);
+    if (Number.isInteger(queryWeek) && queryWeek > 0 && queryWeek <= 104) {
+      computedWeek = queryWeek;
+    }
+    const weekNumber = computedWeek || 1;
+    const clientName = String(targetUser?.name || '').trim();
+
+    let rawName;
+    if (clientName) {
+      rawName = `${clientName}_W${weekNumber}.xlsx`;
+    } else {
+      rawName = p.source_file_name || `${p.title || 'diet-plan'}.xlsx`;
+    }
+    const safeAsciiName = rawName.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '');
+    const fileName = (safeAsciiName.toLowerCase().endsWith('.xlsx') ? safeAsciiName : `${safeAsciiName}.xlsx`).replace(/(\.xlsx)+$/i, '.xlsx');
 
     const items = parseJson(p.items, []);
     let buf;
     if (items.length > 0) {
-      buf = await buildPrintableWeeklyPlanWorkbook(p, items);
+      buf = await buildPrintableWeeklyPlanWorkbook(p, items, { clientName, weekNumber });
     } else if (p.source_file_base64) {
       buf = Buffer.from(p.source_file_base64, 'base64');
     } else {
-      buf = await buildPrintableWeeklyPlanWorkbook(p, []);
+      buf = await buildPrintableWeeklyPlanWorkbook(p, [], { clientName, weekNumber });
     }
 
     res.set({
