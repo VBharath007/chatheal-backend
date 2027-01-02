@@ -2129,8 +2129,68 @@ diet.get('/my-report.xlsx', async (req, res, next) => {
   try {
     ensure(req.user.role === 'client', 403, 'Client access required');
     const d = date.parse(req.query.date);
-    const rs = (await reports(d, '')).filter(r => r.user_id === req.user.id && r.submitted_at);
+    const [recipients, allPlans, userReports, liveUser] = await Promise.all([
+      store.whereEq(COLLECTIONS.DIET_RECIPIENTS, 'user_id', req.user.id),
+      store.list(COLLECTIONS.DIET_PLANS),
+      store.whereEq(COLLECTIONS.DIET_REPORTS, 'user_id', req.user.id),
+      store.get(COLLECTIONS.USERS, req.user.id),
+    ]);
+
+    const recMap = new Map(recipients.map(r => [r.plan_id, r]));
+    const matchingPlans = allPlans
+      .filter(p => recMap.has(p.id) && p.status === 'published' && p.week <= d && addDays(p.week, 6) >= d)
+      .sort((a, b) => String(b.published_at || '').localeCompare(String(a.published_at || '')));
+
+    const dateReports = userReports.filter(x => x.date === d && x.submitted_at);
+    const reportByPlan = new Map(dateReports.map(x => [x.plan_id, x]));
+    const clientName =
+      String(liveUser?.name || req.user.name || recipients[0]?.name || 'Client').trim() || 'Client';
+
+    const rs = [];
+    for (const p of matchingPlans) {
+      const x = reportByPlan.get(p.id);
+      if (!x) continue;
+      rs.push({
+        plan_id: p.id,
+        category_id: p.category_id,
+        category_name: p.category_name,
+        title: p.title,
+        user_id: req.user.id,
+        name: clientName,
+        date: d,
+        items: parseJson(p.items, []).filter(i => i.day === weekday(d)),
+        entries: parseJson(x.entries, []),
+        extras: parseJson(x.extras, []),
+        submitted_at: x.submitted_at || null,
+        updated_at: x.updated_at || null,
+      });
+    }
+
+    if (!rs.length && dateReports.length) {
+      const planMap = new Map(allPlans.map(p => [p.id, p]));
+      for (const x of dateReports) {
+        const p = planMap.get(x.plan_id);
+        if (!p) continue;
+        rs.push({
+          plan_id: p.id,
+          category_id: p.category_id,
+          category_name: p.category_name,
+          title: p.title,
+          user_id: req.user.id,
+          name: clientName,
+          date: d,
+          items: parseJson(p.items, []).filter(i => i.day === weekday(d)),
+          entries: parseJson(x.entries, []),
+          extras: parseJson(x.extras, []),
+          submitted_at: x.submitted_at || null,
+          updated_at: x.updated_at || null,
+        });
+      }
+    }
+
     ensure(rs.length, 404, 'No submitted report for this date');
-    await workbookResponse(res, exportRows(rs), 'My-food-report-' + d);
+    const safeFileClient =
+      clientName.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Client';
+    await workbookResponse(res, exportRows(rs), `${safeFileClient}-food-report-${d}`);
   } catch (err) { next(err); }
 });
