@@ -1544,18 +1544,31 @@ function resolveReportRange(period, refDate) {
 }
 
 async function reportsForDateRange(startDate, endDate, cat = '', userId = '') {
-  const [allPlans, allRecipients, allReports] = await Promise.all([
+  const [allPlans, allRecipients, allReports, allUsers, allProfiles] = await Promise.all([
     store.list(COLLECTIONS.DIET_PLANS),
     store.list(COLLECTIONS.DIET_RECIPIENTS),
     store.list(COLLECTIONS.DIET_REPORTS),
+    store.list(COLLECTIONS.USERS),
+    store.list(COLLECTIONS.CARE_PROFILES),
   ]);
-  const matchingPlans = allPlans.filter(
-    p =>
-      p.status === 'published' &&
-      addDays(p.week, 6) >= startDate &&
-      p.week <= endDate &&
-      (!cat || p.category_id === cat),
+  const userNameMap = new Map(allUsers.map(u => [u.id, u.name]));
+  const joinedMap = new Map(
+    allProfiles.map(cp => {
+      const d = parseJson(cp.data, {});
+      return [cp.user_id, d?.joined || null];
+    }),
   );
+
+  const matchingPlans = allPlans
+    .filter(
+      p =>
+        p.status === 'published' &&
+        addDays(p.week, 6) >= startDate &&
+        p.week <= endDate &&
+        (!cat || p.category_id === cat),
+    )
+    .sort((a, b) => String(a.week).localeCompare(String(b.week)));
+
   const reportMap = new Map(
     allReports
       .filter(x => x.date >= startDate && x.date <= endDate && (!userId || x.user_id === userId))
@@ -1578,13 +1591,17 @@ async function reportsForDateRange(startDate, endDate, cat = '', userId = '') {
 
       for (const r of recs) {
         const x = reportMap.get(`${p.id}_${r.user_id}_${d}`);
+        const liveName = String(userNameMap.get(r.user_id) || r.name || 'Client').trim() || 'Client';
+        const joined = joinedMap.get(r.user_id) || null;
+        const progWeek = p.program_week ?? (joined ? weekNumber(joined, p.week) : null);
         rows.push({
           plan_id: p.id,
+          program_week: progWeek,
           category_id: p.category_id,
           category_name: p.category_name,
           title: p.title,
           user_id: r.user_id,
-          name: r.name,
+          name: liveName,
           date: d,
           items: planItems,
           entries: x ? parseJson(x.entries, []) : [],
@@ -1796,17 +1813,8 @@ function fmtShortDate(iso) {
 
 async function groupedWorkbookResponse(res, reportRecords, filename) {
   const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet('Weekly Report');
-  const colWidths = [20, 30, 18, 46, 18, 18, 14, 28, 15];
-  const centerCols = new Set([5, 6, 7, 9]);
-  ws.columns = colWidths.map((w, idx) => ({
-    width: w,
-    alignment: {
-      vertical: 'middle',
-      horizontal: centerCols.has(idx + 1) ? 'center' : 'left',
-      wrapText: true,
-    },
-  }));
+  wb.creator = 'ChatHeal';
+  wb.created = new Date();
 
   const statusColors = {
     Pending: { fill: 'FFFEF3C7', font: 'FF92400E' },
@@ -1822,8 +1830,32 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
     right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
   };
 
+  const overview = wb.addWorksheet('Overview & All Weeks');
+  const colWidths = [18, 26, 17, 44, 18, 17, 13, 24, 14, 12, 12, 11, 11];
+  const centerCols = new Set([5, 6, 7, 9, 10, 11, 12, 13]);
+  const setupColumns = (sheet) => {
+    sheet.columns = colWidths.map((w, idx) => ({
+      width: w,
+      alignment: {
+        vertical: 'middle',
+        horizontal: centerCols.has(idx + 1) ? 'center' : 'left',
+        wrapText: true,
+      },
+    }));
+  };
+  setupColumns(overview);
+
   if (!reportRecords.length) {
-    const emptyRow = ws.addRow(['No diet report records found for this selected range.']);
+    const titleRow = overview.addRow(['ChatHeal · Weekly Diet & Adherence Report']);
+    titleRow.height = 34;
+    overview.mergeCells(1, 1, 1, 13);
+    const tc = titleRow.getCell(1);
+    tc.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+    tc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C3A' } };
+    tc.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    overview.addRow([]).height = 10;
+    const emptyRow = overview.addRow(['No diet report records found for this selected range.']);
     emptyRow.height = 28;
     emptyRow.font = { name: 'Calibri', size: 11, italic: true, color: { argb: 'FF64748B' } };
   } else {
@@ -1835,22 +1867,194 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
     }
 
     const sortedWeeks = Array.from(byWeek.keys()).sort();
-    for (const wk of sortedWeeks) {
-      const wkEnd = addDays(wk, 6);
-      const bannerRow = ws.addRow([`WEEK REPORT: ${fmtShortDate(wk)} to ${fmtShortDate(wkEnd)}`]);
-      bannerRow.height = 34;
-      ws.mergeCells(bannerRow.number, 1, bannerRow.number, 9);
-      const bCell = bannerRow.getCell(1);
-      bCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
-      bCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
-      bCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+    const uniqueClients = Array.from(new Set(reportRecords.map(r => r.name).filter(Boolean)));
+    const clientBanner =
+      uniqueClients.length === 1
+        ? uniqueClients[0]
+        : `${uniqueClients.length} Clients`;
+    const firstDay = fmtShortDate(reportRecords[0].date);
+    const lastDay = fmtShortDate(reportRecords[reportRecords.length - 1].date);
 
-      // 2 blank spacer rows below week banner
-      ws.addRow([]).height = 12;
-      ws.addRow([]).height = 12;
+    // Top Executive Banner on Overview Sheet
+    const titleRow = overview.addRow([`ChatHeal · ${clientBanner} · Week-Wise Diet Report`]);
+    titleRow.height = 38;
+    overview.mergeCells(titleRow.number, 1, titleRow.number, 13);
+    const tCell = titleRow.getCell(1);
+    tCell.font = { name: 'Calibri', size: 15, bold: true, color: { argb: 'FFFFFFFF' } };
+    tCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C3A' } };
+    tCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    const metaRow = overview.addRow([
+      `Client: ${clientBanner}   ·   Total Weeks: ${sortedWeeks.length}   ·   Range: ${firstDay} to ${lastDay}   ·   Generated: ${fmtShortDate(todayIST())}`,
+    ]);
+    metaRow.height = 24;
+    overview.mergeCells(metaRow.number, 1, metaRow.number, 13);
+    const mCell = metaRow.getCell(1);
+    mCell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F4C3A' } };
+    mCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6F4F1' } };
+    mCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    overview.addRow([]).height = 12;
+
+    // Week-wise Summary Table
+    const sumBanner = overview.addRow(['WEEK-BY-WEEK SUMMARY']);
+    sumBanner.height = 28;
+    overview.mergeCells(sumBanner.number, 1, sumBanner.number, 11);
+    const sbCell = sumBanner.getCell(1);
+    sbCell.font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+    sbCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+    sbCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+    const sumHeaders = [
+      'Week',
+      'Date Range',
+      'Package / Plan',
+      'Planned Meals',
+      'Taken',
+      'Changed',
+      'Skipped',
+      'Pending',
+      'Adherence %',
+      'Calories (kcal)',
+      'Protein (g)',
+    ];
+    const sumHeadRow = overview.addRow(sumHeaders);
+    sumHeadRow.height = 28;
+    sumHeadRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      if (colNumber > 11) return;
+      cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF134E4A' } };
+      cell.alignment = { vertical: 'middle', horizontal: colNumber >= 4 ? 'center' : 'left', wrapText: true };
+      cell.border = cellBorder;
+    });
+
+    const weekStatsList = [];
+    const round1 = (n) => Math.round(n * 10) / 10;
+
+    sortedWeeks.forEach((wk, wkIdx) => {
+      const wkRecords = byWeek.get(wk);
+      const wkEnd = addDays(wk, 6);
+      const progNums = wkRecords.map(r => Number(r.program_week)).filter(n => Number.isFinite(n) && n > 0);
+      const weekNumLabel = progNums.length ? `Week ${progNums[0]}` : `Week ${wkIdx + 1}`;
+      const displayWeekLabel = sortedWeeks.some((otherWk, j) => {
+        if (j === wkIdx) return false;
+        const otherProg = byWeek.get(otherWk).map(r => Number(r.program_week)).find(n => Number.isFinite(n) && n > 0);
+        return otherProg && progNums[0] && otherProg === progNums[0];
+      })
+        ? `Week ${wkIdx + 1}`
+        : weekNumLabel;
+
+      const pkgNames = Array.from(new Set(wkRecords.map(r => r.category_name).filter(Boolean)));
+      const pkgText = pkgNames.join(', ') || 'Diet Plan';
+
+      let plannedCount = 0, takenCount = 0, changedCount = 0, skippedCount = 0, pendingCount = 0;
+      let wkCal = 0, wkProt = 0, wkCarb = 0, wkFat = 0, wkFib = 0;
+
+      for (const r of wkRecords) {
+        for (const i of r.items) {
+          plannedCount += 1;
+          const e = r.entries.find(x => x.id === i.id);
+          if (e?.status === 'planned') takenCount += 1;
+          else if (e?.status === 'changed') changedCount += 1;
+          else if (e?.status === 'skipped') skippedCount += 1;
+          else pendingCount += 1;
+
+          if (e && e.status !== 'skipped') {
+            wkCal += Number(e.calories) || 0;
+            wkProt += Number(e.protein) || 0;
+            wkCarb += Number(e.carbs) || 0;
+            wkFat += Number(e.fat) || 0;
+            wkFib += Number(e.fiber) || 0;
+          }
+        }
+        for (const ex of r.extras) {
+          wkCal += Number(ex.calories) || 0;
+          wkProt += Number(ex.protein) || 0;
+          wkCarb += Number(ex.carbs) || 0;
+          wkFat += Number(ex.fat) || 0;
+          wkFib += Number(ex.fiber) || 0;
+        }
+      }
+
+      const adherencePct = plannedCount > 0
+        ? Math.round(((takenCount + changedCount) / plannedCount) * 100)
+        : 0;
+
+      weekStatsList.push({
+        wk,
+        wkEnd,
+        label: displayWeekLabel,
+        pkgText,
+        plannedCount,
+        takenCount,
+        changedCount,
+        skippedCount,
+        pendingCount,
+        adherencePct,
+        wkCal: round1(wkCal),
+        wkProt: round1(wkProt),
+        wkCarb: round1(wkCarb),
+        wkFat: round1(wkFat),
+        wkFib: round1(wkFib),
+        records: wkRecords,
+      });
+
+      const sRow = overview.addRow([
+        displayWeekLabel,
+        `${fmtShortDate(wk)} – ${fmtShortDate(wkEnd)}`,
+        pkgText,
+        plannedCount,
+        takenCount,
+        changedCount,
+        skippedCount,
+        pendingCount,
+        `${adherencePct}%`,
+        round1(wkCal),
+        round1(wkProt),
+      ]);
+      sRow.height = 25;
+      const zebra = wkIdx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+      sRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+        if (colNumber > 11) return;
+        cell.border = cellBorder;
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebra } };
+        cell.font = { name: 'Calibri', size: 10.5, bold: colNumber === 1, color: { argb: colNumber === 1 ? 'FF0F4C3A' : 'FF1E293B' } };
+        cell.alignment = { vertical: 'middle', horizontal: colNumber >= 4 ? 'center' : 'left', wrapText: true };
+        if (colNumber === 9) {
+          const good = adherencePct >= 80;
+          const mid = adherencePct >= 50 && adherencePct < 80;
+          cell.fill = {
+            type: 'pattern',
+            pattern: 'solid',
+            fgColor: { argb: good ? 'FFDCFCE7' : mid ? 'FFFEF3C7' : 'FFFEE2E2' },
+          };
+          cell.font = {
+            name: 'Calibri',
+            size: 10.5,
+            bold: true,
+            color: { argb: good ? 'FF166534' : mid ? 'FF92400E' : 'FF991B1B' },
+          };
+        }
+      });
+    });
+
+    // Helper to render Day-by-Day rows cleanly onto any worksheet
+    const appendWeekDetailSection = (sheet, wsStats, includeWeekBanner = true) => {
+      if (includeWeekBanner) {
+        const bannerRow = sheet.addRow([
+          `${wsStats.label.toUpperCase()}  ·  ${fmtShortDate(wsStats.wk)} to ${fmtShortDate(wsStats.wkEnd)}  ·  ${wsStats.pkgText}  (${wsStats.adherencePct}% Adherence · ${wsStats.wkCal} kcal)`,
+        ]);
+        bannerRow.height = 32;
+        sheet.mergeCells(bannerRow.number, 1, bannerRow.number, 13);
+        const bCell = bannerRow.getCell(1);
+        bCell.font = { name: 'Calibri', size: 12.5, bold: true, color: { argb: 'FFFFFFFF' } };
+        bCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D7261' } };
+        bCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+        sheet.addRow([]).height = 8;
+      }
 
       const byDate = new Map();
-      for (const r of byWeek.get(wk)) {
+      for (const r of wsStats.records) {
         if (!byDate.has(r.date)) byDate.set(r.date, []);
         byDate.get(r.date).push(r);
       }
@@ -1858,11 +2062,11 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
       const sortedDates = Array.from(byDate.keys()).sort();
       for (const d of sortedDates) {
         const dayName = days[weekday(d)] || d;
-        const dayRow = ws.addRow([`${dayName}  (${fmtShortDate(d)})`]);
-        dayRow.height = 26;
-        ws.mergeCells(dayRow.number, 1, dayRow.number, 9);
+        const dayRow = sheet.addRow([`${dayName}  (${fmtShortDate(d)})`]);
+        dayRow.height = 25;
+        sheet.mergeCells(dayRow.number, 1, dayRow.number, 13);
         const dCell = dayRow.getCell(1);
-        dCell.font = { name: 'Calibri', size: 11.5, bold: true, color: { argb: 'FF0F4C3A' } };
+        dCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0F4C3A' } };
         dCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6F4F1' } };
         dCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
         dCell.border = {
@@ -1870,7 +2074,21 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
           bottom: { style: 'thin', color: { argb: 'FF99F6E4' } },
         };
 
-        const headRow = ws.addRow(['Client', 'Package', 'Meal', 'Food', 'Planned', 'Actual Taken', 'Status', 'Notes', 'Calories (kcal)']);
+        const headRow = sheet.addRow([
+          'Client',
+          'Package',
+          'Meal',
+          'Food',
+          'Planned',
+          'Actual Taken',
+          'Status',
+          'Notes',
+          'Calories (kcal)',
+          'Protein (g)',
+          'Carbs (g)',
+          'Fat (g)',
+          'Fibre (g)',
+        ]);
         headRow.height = 26;
         headRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
           cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -1884,6 +2102,8 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
         });
 
         let rowCounter = 0;
+        let dayCal = 0, dayProt = 0, dayCarb = 0, dayFat = 0, dayFib = 0;
+
         for (const r of byDate.get(d)) {
           for (const i of r.items) {
             const e = r.entries.find(x => x.id === i.id);
@@ -1907,6 +2127,13 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
             const foodText = e?.status === 'changed' && ateText
               ? `${i.food} (Ate: ${ateText})`
               : i.food;
+            if (e && e.status !== 'skipped') {
+              dayCal += Number(e.calories) || 0;
+              dayProt += Number(e.protein) || 0;
+              dayCarb += Number(e.carbs) || 0;
+              dayFat += Number(e.fat) || 0;
+              dayFib += Number(e.fiber) || 0;
+            }
             const vals = [
               r.name || 'Client',
               r.category_name || '',
@@ -1917,8 +2144,12 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
               st,
               e?.note || '',
               e?.calories ?? '',
+              e?.protein ?? '',
+              e?.carbs ?? '',
+              e?.fat ?? '',
+              e?.fiber ?? '',
             ];
-            const row = ws.addRow(vals);
+            const row = sheet.addRow(vals);
             row.height = calcRowHeight(vals, colWidths);
             const zebra = rowCounter % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
             rowCounter += 1;
@@ -1944,6 +2175,11 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
             });
           }
           for (const e of r.extras) {
+            dayCal += Number(e.calories) || 0;
+            dayProt += Number(e.protein) || 0;
+            dayCarb += Number(e.carbs) || 0;
+            dayFat += Number(e.fat) || 0;
+            dayFib += Number(e.fiber) || 0;
             const vals = [
               r.name || 'Client',
               r.category_name || '',
@@ -1954,8 +2190,12 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
               'Extra',
               e.note || '',
               e.calories ?? '',
+              e.protein ?? '',
+              e.carbs ?? '',
+              e.fat ?? '',
+              e.fiber ?? '',
             ];
-            const row = ws.addRow(vals);
+            const row = sheet.addRow(vals);
             row.height = calcRowHeight(vals, colWidths);
             const zebra = rowCounter % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
             rowCounter += 1;
@@ -1977,13 +2217,84 @@ async function groupedWorkbookResponse(res, reportRecords, filename) {
           }
         }
 
-        // Blank spacer row after each day
-        ws.addRow([]).height = 14;
-      }
+        // Daily Subtotal Row
+        const totRow = sheet.addRow([
+          '',
+          '',
+          '',
+          `${dayName} Daily Total`,
+          '',
+          '',
+          '',
+          '',
+          round1(dayCal),
+          round1(dayProt),
+          round1(dayCarb),
+          round1(dayFat),
+          round1(dayFib),
+        ]);
+        totRow.height = 24;
+        totRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+          cell.border = cellBorder;
+          cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0FDF9' } };
+          cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F4C3A' } };
+          cell.alignment = {
+            vertical: 'middle',
+            horizontal: colNumber === 4 ? 'right' : centerCols.has(colNumber) ? 'center' : 'left',
+          };
+        });
 
-      // Extra spacer row after each week
-      ws.addRow([]).height = 16;
+        sheet.addRow([]).height = 10;
+      }
+      sheet.addRow([]).height = 14;
+    };
+
+    overview.addRow([]).height = 14;
+    overview.addRow([]).height = 8;
+
+    const usedTabNames = new Set(['Overview & All Weeks']);
+    for (const wsStats of weekStatsList) {
+      appendWeekDetailSection(overview, wsStats, true);
+
+      // Add dedicated Sheet Tab for each Week (e.g. "Week 1 (14-12)")
+      const shortWkStart = fmtShortDate(wsStats.wk).slice(0, 5).replace(/\//g, '-');
+      let tabName = `${wsStats.label} (${shortWkStart})`.slice(0, 31);
+      let suffix = 2;
+      while (usedTabNames.has(tabName)) {
+        tabName = `${wsStats.label} (${shortWkStart}) ${suffix}`.slice(0, 31);
+        suffix += 1;
+      }
+      usedTabNames.add(tabName);
+
+      const wkSheet = wb.addWorksheet(tabName);
+      setupColumns(wkSheet);
+
+      const wkBanner = wkSheet.addRow([
+        `ChatHeal · ${clientBanner} · ${wsStats.label} Report (${fmtShortDate(wsStats.wk)} to ${fmtShortDate(wsStats.wkEnd)})`,
+      ]);
+      wkBanner.height = 36;
+      wkSheet.mergeCells(wkBanner.number, 1, wkBanner.number, 13);
+      const wbc = wkBanner.getCell(1);
+      wbc.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+      wbc.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F4C3A' } };
+      wbc.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+      const kpiRow = wkSheet.addRow([
+        `Package: ${wsStats.pkgText}   ·   Taken: ${wsStats.takenCount}/${wsStats.plannedCount}   ·   Changed: ${wsStats.changedCount}   ·   Adherence: ${wsStats.adherencePct}%   ·   Week Calories: ${wsStats.wkCal} kcal   ·   Protein: ${wsStats.wkProt}g`,
+      ]);
+      kpiRow.height = 24;
+      wkSheet.mergeCells(kpiRow.number, 1, kpiRow.number, 13);
+      const kpiCell = kpiRow.getCell(1);
+      kpiCell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F4C3A' } };
+      kpiCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE6F4F1' } };
+      kpiCell.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 };
+
+      wkSheet.addRow([]).height = 10;
+      appendWeekDetailSection(wkSheet, wsStats, false);
+      wkSheet.views = [{ state: 'frozen', ySplit: 2 }];
     }
+
+    overview.views = [{ state: 'frozen', ySplit: 2 }];
   }
 
   res.set({
