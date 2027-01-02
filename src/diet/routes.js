@@ -2004,16 +2004,20 @@ diet.get('/reports.xlsx', admin, async (req, res, next) => {
     if (period === 'day') {
       let rs = await reports(d, cat);
       if (userId) rs = rs.filter(r => r.user_id === userId);
-      const clientSlug = userId && rs[0]?.name
-        ? rs[0].name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Client'
+      const userDoc = userId ? await store.get(COLLECTIONS.USERS, userId) : null;
+      const clientNameRaw = rs[0]?.name || userDoc?.name || '';
+      const clientSlug = userId && clientNameRaw
+        ? clientNameRaw.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Client'
         : 'ChatHeal';
       return await workbookResponse(res, exportRows(rs), `${clientSlug}-daily-${d}`);
     }
 
     const { start, end } = resolveReportRange(period, d);
     const rs = await reportsForDateRange(start, end, cat, userId);
-    const rangeClient = userId && rs[0]?.name
-      ? rs[0].name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Client'
+    const userDoc = userId ? await store.get(COLLECTIONS.USERS, userId) : null;
+    const rangeNameRaw = rs[0]?.name || userDoc?.name || '';
+    const rangeClient = userId && rangeNameRaw
+      ? rangeNameRaw.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Client'
       : 'ChatHeal';
     const fileLabel = period === 'all' ? `${rangeClient}-all-reports` : `${rangeClient}-${period}-${start}-to-${end}`;
     await groupedWorkbookResponse(res, rs, fileLabel);
@@ -2023,7 +2027,7 @@ diet.get('/reports.xlsx', admin, async (req, res, next) => {
 diet.post('/reports/clear', admin, async (req, res, next) => {
   try {
     const body = z.object({
-      period: z.enum(['week', 'month', '6months', 'all']),
+      period: z.enum(['day', 'week', 'month', '6months', 'all']),
       date: date.optional(),
       category_id: z.string().optional(),
       user_id: z.string().optional(),
