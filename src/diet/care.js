@@ -957,10 +957,14 @@ care.get("/chart.xlsx", async (req, res, next) => {
       };
     }
     s.views = [{ state: "frozen", ySplit: 3 }];
+    const safeFileClient =
+      String(name)
+        .replace(/[^a-zA-Z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "Client";
     res
       .set({
         "Content-Type": formats.xlsx,
-        "Content-Disposition": `attachment; filename="ChatHeal-chart-${d}.xlsx"`,
+        "Content-Disposition": `attachment; filename="${safeFileClient}-chart-${d}.xlsx"`,
       })
       .send(Buffer.from(await wb.xlsx.writeBuffer()));
   } catch (err) {

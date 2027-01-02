@@ -1341,11 +1341,13 @@ diet.post('/food-lookup', async (req, res, next) => {
 });
 
 async function reports(d, cat) {
-  const [allPlans, allRecipients, allReports] = await Promise.all([
+  const [allPlans, allRecipients, allReports, allUsers] = await Promise.all([
     store.list(COLLECTIONS.DIET_PLANS),
     store.list(COLLECTIONS.DIET_RECIPIENTS),
     store.whereEq(COLLECTIONS.DIET_REPORTS, 'date', d),
+    store.list(COLLECTIONS.USERS),
   ]);
+  const userNameMap = new Map(allUsers.map(u => [u.id, u.name]));
   const matchingPlans = allPlans.filter(
     p => p.status === 'published' && p.week <= d && addDays(p.week, 6) >= d && (!cat || p.category_id === cat),
   );
@@ -1357,13 +1359,14 @@ async function reports(d, cat) {
     const recs = allRecipients.filter(r => r.plan_id === p.id);
     for (const r of recs) {
       const x = reportMap.get(`${p.id}_${r.user_id}`);
+      const liveName = String(userNameMap.get(r.user_id) || r.name || 'Client').trim() || 'Client';
       rows.push({
         plan_id: p.id,
         category_id: p.category_id,
         category_name: p.category_name,
         title: p.title,
         user_id: r.user_id,
-        name: r.name,
+        name: liveName,
         date: d,
         items: planItems,
         entries: x ? parseJson(x.entries, []) : [],
@@ -1911,12 +1914,18 @@ diet.get('/reports.xlsx', admin, async (req, res, next) => {
     if (period === 'day') {
       let rs = await reports(d, cat);
       if (userId) rs = rs.filter(r => r.user_id === userId);
-      return await workbookResponse(res, exportRows(rs), 'ChatHeal-daily-' + d);
+      const clientSlug = userId && rs[0]?.name
+        ? rs[0].name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Client'
+        : 'ChatHeal';
+      return await workbookResponse(res, exportRows(rs), `${clientSlug}-daily-${d}`);
     }
 
     const { start, end } = resolveReportRange(period, d);
     const rs = await reportsForDateRange(start, end, cat, userId);
-    const fileLabel = period === 'all' ? 'ChatHeal-all-reports' : `ChatHeal-${period}-${start}-to-${end}`;
+    const rangeClient = userId && rs[0]?.name
+      ? rs[0].name.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'Client'
+      : 'ChatHeal';
+    const fileLabel = period === 'all' ? `${rangeClient}-all-reports` : `${rangeClient}-${period}-${start}-to-${end}`;
     await groupedWorkbookResponse(res, rs, fileLabel);
   } catch (err) { next(err); }
 });
@@ -2185,6 +2194,46 @@ diet.get('/my-report.xlsx', async (req, res, next) => {
           submitted_at: x.submitted_at || null,
           updated_at: x.updated_at || null,
         });
+      }
+    }
+
+    if (!rs.length) {
+      const chartDoc = await store.get(COLLECTIONS.CARE_CHARTS, `${req.user.id}_${d}`);
+      if (chartDoc?.published) {
+        const chartObj = parseJson(chartDoc.data, {});
+        const chartRows = Array.isArray(chartObj?.rows) ? chartObj.rows : [];
+        if (chartRows.length) {
+          rs.push({
+            plan_id: `chart_${req.user.id}_${d}`,
+            category_id: '',
+            category_name: 'Verified Coach Chart',
+            title: `Nutrition Chart ${d}`,
+            user_id: req.user.id,
+            name: clientName,
+            date: d,
+            items: chartRows.map((row, idx) => ({
+              id: row.id || `c-${idx}`,
+              meal: 'Verified Meal',
+              food: row.food || 'Meal',
+              planned: row.portion || '',
+              source: 'Coach Verified',
+            })),
+            entries: chartRows.map((row, idx) => ({
+              id: row.id || `c-${idx}`,
+              status: 'planned',
+              quantity: row.servings ?? 1,
+              unit: row.portion || 'serving',
+              calories: row.calories ?? null,
+              protein: row.protein ?? null,
+              carbs: row.carbs ?? null,
+              fat: row.fat ?? null,
+              fiber: row.fiber ?? null,
+            })),
+            extras: [],
+            submitted_at: chartDoc.updated_at || new Date().toISOString(),
+            updated_at: chartDoc.updated_at || null,
+          });
+        }
       }
     }
 
